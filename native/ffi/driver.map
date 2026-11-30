@@ -1,0 +1,4 @@
+{
+    global: __vaDriverInit_1_22;
+    local: *;
+};

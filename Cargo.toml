@@ -1,0 +1,41 @@
+[package]
+name = "cedarc-va-rs"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "cedarc_va_rs"
+crate-type = ["staticlib", "rlib"]
+
+[features]
+default = []
+driver = ["va-abi", "cedar-encoder", "cedar-decoder", "runtime-loader", "va-caps", "va-objects", "va-submit", "va-encode"]
+runtime-loader = []
+runtime-loader-wakeup = ["runtime-loader"]
+va-abi = []
+cedar-encoder = ["encode-config", "encode-packet"]
+surface = []
+va-objects = []
+va-submit = []
+va-caps = []
+va-encode = ["va-abi", "encode-config", "encode-packet"]
+cedar-stream = []
+cedar-decoder = ["cedar-stream", "va-caps"]
+sbm-wakeup = ["cedar-decoder"]
+encode-config = []
+encode-packet = []
+h264 = []
+hevc = []
+vpx = []
+jpeg = []
+mpeg2 = []
+mpeg4 = ["va-abi"]
+h263 = []
+anchor = []
+vp8-isr = ["anchor"]
+sbm-wakeup-anchor = ["anchor"]
+
+[profile.release]
+panic = "abort"
+codegen-units = 1

@@ -1,0 +1,27 @@
+Source: libva-cedarc
+Section: video
+Priority: optional
+Maintainer: Jiali Chen <chenjiali@radxa.com>
+Build-Depends: debhelper-compat (= 13),
+               devscripts,
+               cargo,
+               rustc (>= 1.85),
+               bindgen,
+               libclang-dev,
+               pkgconf,
+               python3,
+               libva-dev (>= 2.22.0),
+               libdrm-dev,
+               libcedarc-dev-2.0.0-arm64 (>= 1.0.7)
+Standards-Version: 4.6.0
+Rules-Requires-Root: no
+
+Package: libva-cedarc
+Architecture: arm64
+Depends: ${shlibs:Depends},
+         ${misc:Depends},
+         libva2 (>= 2.22.0),
+         libcedarc-dev-2.0.0-arm64 (>= 1.0.7)
+Description: Rust VA-API driver for Allwinner A733 CedarC
+ This driver provides VA-API access to a compatible CedarC runtime.
+ It includes the project-owned FBM anchors for the supported decode paths.

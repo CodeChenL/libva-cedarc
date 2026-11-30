@@ -1,0 +1,11 @@
+{
+    global:
+        cc_fbm_bind;
+        cc_fbm_scope;
+        FbmRequestBuffer;
+        FbmReturnBuffer;
+        FbmDestroy;
+        cc_fbm_bind_vp8_v1;
+        vp8_ve_isr;
+    local: *;
+};

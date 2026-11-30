@@ -1,0 +1,11 @@
+{
+    global:
+        cc_fbm_bind;
+        cc_fbm_scope;
+        FbmRequestBuffer;
+        FbmReturnBuffer;
+        FbmDestroy;
+        addFramePic;
+        cc_sbm_wakeup_bind;
+    local: *;
+};

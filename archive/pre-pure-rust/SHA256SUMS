@@ -1,0 +1,5 @@
+948b99cd5cfc48cb7fe788aeab691e1c48d76e9180fe7ab99436fabe8f8f0ce3  native-and-build.tar.gz
+76832de1768b16da92ada52b41890252f0677dd9d956f2c88e7c9afb5d1639b4  NATIVE.SHA256SUMS
+bd1e836f8af8f040369f8748949bebff5c2f496f2bc03afba4ec2a58d4edffc7  replaced-c-tests.tar.gz
+5871d5567b3ee2c9499a85d9172908336aa45d24e460dbd2aab8211cd04fddec  legacy-clients.tar.gz
+077f5404f914afd681b5eb669658590b4c7bb3e66d12d163dc50ad7ab02d108d  pruned-driver-before-port.tar.gz

@@ -1,0 +1,90 @@
+libva-cedarc (0.1.0-12) UNRELEASED; urgency=medium
+
+  * Select verified MPEG-4 and HEVC Main 8-bit decode paths automatically,
+    retaining the matched runtime and bitstream checks.
+  * Expose verified AVC High and JPEG Baseline encoding, including the
+    exact UHD upload subsets, with the CedarC encoding API and VE2/CMA
+    access. Keep experimental HEVC Main encoding separate.
+  * Check required interfaces and runtime layout instead of pinning vendor
+    file hashes. Release reconstruction surface ownership on context teardown.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Mon, 30 Nov 2026 00:00:00 +0000
+
+libva-cedarc (0.1.0-11) UNRELEASED; urgency=medium
+
+  * Add opt-in 3840x2160 Baseline MJPEG Q50 encoding through standard NV12
+    software upload.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Mon, 23 Nov 2026 00:00:00 +0000
+
+libva-cedarc (0.1.0-10) UNRELEASED; urgency=medium
+
+  * Add opt-in 3840x2160 AVC High L5.1 encoding through the standard NV12
+    software upload path.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Mon, 23 Nov 2026 00:00:00 +0000
+
+libva-cedarc (0.1.0-9) UNRELEASED; urgency=medium
+
+  * Reuse up to three returned MJPEG 1080p mappings with the matched
+    CedarC runtime.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Mon, 23 Nov 2026 00:00:00 +0000
+
+libva-cedarc (0.1.0-8) UNRELEASED; urgency=medium
+
+  * Add opt-in four-byte NAL length framing for matched HEVC Main 8-bit
+    UHD single-slice I/P decoding.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Mon, 23 Nov 2026 00:00:00 +0000
+
+libva-cedarc (0.1.0-7) UNRELEASED; urgency=medium
+
+  * Retain up to four idle HEVC Main 8-bit mappings after both the SDK
+    and display return the same backing. Keep the existing opt-in,
+    output layout, polling and teardown order.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Mon, 23 Nov 2026 00:00:00 +0000
+
+libva-cedarc (0.1.0-6) UNRELEASED; urgency=medium
+
+  * Retain up to eleven returned idle VP9 Profile 2 mappings. Keep the
+    existing backing identity, return and teardown rules.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Mon, 23 Nov 2026 00:00:00 +0000
+
+libva-cedarc (0.1.0-5) UNRELEASED; urgency=medium
+
+  * Admit completed 1920x1080 NV12 uploads into AVC High contexts with
+    1088 coded rows only when the submitted crop matches. Keep PRIME2
+    and reconstruction geometry unchanged.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Mon, 23 Nov 2026 00:00:00 +0000
+
+libva-cedarc (0.1.0-4) UNRELEASED; urgency=medium
+
+  * Add a default-off MPEG-4 ASP HD I/P VLD entry with a pinned XVID
+    runtime. Keep the Simple path independent.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Mon, 23 Nov 2026 00:00:00 +0000
+
+libva-cedarc (0.1.0-3) UNRELEASED; urgency=medium
+
+  * Add a default-off experimental HEVC Main8 UHD I/P entry point.
+  * Check the known decoder/FBM/engine hashes once per group.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Mon, 23 Nov 2026 00:00:00 +0000
+
+libva-cedarc (0.1.0-2) UNRELEASED; urgency=medium
+
+  * Restore the matched HEVC Main10 anchor and link to the pinned CedarC
+    runtime provided by the external SDK package.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Mon, 23 Nov 2026 00:00:00 +0000
+
+libva-cedarc (0.1.0-1) UNRELEASED; urgency=medium
+
+  * Add the initial arm64 binary packaging for the Rust VA-API driver and
+    its ordinary FBM anchors, following the rsdk package template.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Sun, 22 Nov 2026 00:00:00 +0000

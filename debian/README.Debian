@@ -1,0 +1,13 @@
+libva-cedarc on Debian
+====================
+
+This arm64 package installs cedarc_rs_drv_video.so and the Rust FBM
+anchors, including the ordinary matched HEVC anchor, in
+/usr/lib/aarch64-linux-gnu/dri. Select it with LIBVA_DRIVER_NAME=cedarc_rs.
+The default VA driver is unchanged.
+
+A compatible Allwinner CedarC runtime must be provided separately. HEVC
+Main 8-bit and Main10 I/P decoding are available only when the installed SDK files reached by
+the nine packaged links pass the runtime checks. This package ships no
+vendor libraries, firmware, or HEVC wakeup anchor. Access to the render
+node and Cedar devices must already be configured on the target.

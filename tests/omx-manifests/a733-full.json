@@ -1,0 +1,116 @@
+[
+  {
+    "id": "mjpeg",
+    "input": "../../.qa/omx-full-inputs/mjpeg-baseline-420-1080p60-300f.avi",
+    "decoder": "omxmjpegvideodec",
+    "demux": "avidemux",
+    "demux_pad": "video_0",
+    "parser": "jpegparse",
+    "caps": "image/jpeg",
+    "expected_frames": 300,
+    "sha256": "10e1327e00543fb1d0e1c653db01012b18ad763d52559464e0a45848a0f00ccc"
+  },
+  {
+    "id": "vp8",
+    "input": "../../.qa/omx-ref-fixture-vp8/vp8-v0-1080p60-600f.ivf",
+    "decoder": "omxvp8videodec",
+    "parser": "ivfparse",
+    "caps": "video/x-vp8",
+    "expected_frames": 600,
+    "sha256": "74024c8e3a474844b6a01ff0d8f10cdcfffa6df647814777c46745035e833bef"
+  },
+  {
+    "id": "avc-high10",
+    "input": "../../.qa/omx-full-10bit/near-limit/avc-high10-uhd30-60m-a2.mp4",
+    "decoder": "omxh264dec",
+    "demux": "qtdemux",
+    "demux_pad": "video_0",
+    "parser": "h264parse",
+    "caps": "video/x-h264, stream-format=(string)byte-stream, alignment=(string)au",
+    "expected_frames": 60,
+    "sha256": "e2a2db002ed4cb1567302bac88e216dfde44ae996b7ee6d2345d92c00a501175"
+  },
+  {
+    "id": "vp9-p2",
+    "input": "../../.qa/omx-full-10bit/near-limit/vp9-p2-uhd60-50m-a2.ivf",
+    "decoder": "omxvp9videodec",
+    "parser": "ivfparse",
+    "caps": "video/x-vp9",
+    "expected_frames": 120,
+    "sha256": "62fe454ec5706abe58be5deaa34babe106581adde87fac06ae2c9b4cefe0a658"
+  },
+  {
+    "id": "mpeg1-stress",
+    "input": "../../.qa/omx-full-inputs/mpeg1-unconstrained-1080p60-300f.avi",
+    "decoder": "omxmpeg1videodec",
+    "demux": "avidemux",
+    "demux_pad": "video_0",
+    "parser": "mpegvideoparse",
+    "caps": "video/mpeg, mpegversion=(int)1, systemstream=(boolean)false",
+    "expected_frames": 300,
+    "sha256": "8a67998177aa5051c2e0e08ddd6386ea4d35ee8b10958c3c69b75a359be92ab4"
+  },
+  {
+    "id": "mpeg2-stress",
+    "input": "../../.qa/omx-full-inputs/mpeg2-main-hl-signaled-1080p60-300f.stress.mp4",
+    "decoder": "omxmpeg2videodec",
+    "demux": "qtdemux",
+    "demux_pad": "video_0",
+    "parser": "mpegvideoparse",
+    "caps": "video/mpeg, mpegversion=(int)2, systemstream=(boolean)false, parsed=(boolean)true",
+    "expected_frames": 300,
+    "sha256": "662c2575212f6db0c0bd4c32dfc88274170b094813f7caa850468e71e85b1d69"
+  },
+  {
+    "id": "mpeg4-stress",
+    "input": "../../.qa/omx-full-inputs/mpeg4-sp-l5-signaled-singlepacket-1080p60-300f.stress.mp4",
+    "decoder": "omxmpeg4videodec",
+    "demux": "qtdemux",
+    "demux_pad": "video_0",
+    "parser": "mpeg4videoparse",
+    "caps": "video/mpeg, mpegversion=(int)4, systemstream=(boolean)false, parsed=(boolean)true",
+    "expected_frames": 300,
+    "sha256": "8ff456aa3ad8ea9d628035760b904aaa08e433a52aa9b1c6c4e7ec7894c84c66"
+  },
+  {
+    "id": "hevc-main10",
+    "input": "../../.qa/omx-full-10bit/near-limit/hevc-main10-uhd60-100m-a1.mp4",
+    "decoder": "omxhevcvideodec",
+    "expected_frames": 120,
+    "sha256": "07f83cc9a10b0da2dd0d3896d9a7059d721cc025a72e5a9e63fba3603d2f0771",
+    "skip_reason": "系统 HEVC 插件与 FBM 元数据 ABI 已知不匹配；私有 Tina 注册实际别名 omxhevcvideodec，不是截图 omxh265videodec。待验样片为 Main 10 L5.2 High tier、UHD60、4:2:0 10-bit（平均/一秒峰值 98.401/99.159 Mbps）；注册和样片就绪均不等于 OMX 已验。"
+  },
+  {
+    "id": "avs-avsplus",
+    "decoder": "omxavsvideodec",
+    "skip_reason": "无 1080p60 标准目标样片；本地只有 AVS1 JiZhun 1080p30 诊断流，不是 AVS+，不计本行。"
+  },
+  {
+    "id": "xvid-stress",
+    "input": "../../.qa/omx-full-inputs/xvid-asp-l5-signaled-1080p60-300f.stress.avi",
+    "expected_frames": 300,
+    "sha256": "06df548e2b8c15d1a882bbf3c52663792463ea46c89281d5e60ce816277df476",
+    "skip_reason": "专用 omxxvidvideodec 未注册（GstOMXXVIDDec 类型无效）；不使用 omxmpeg4videodec 冒充别名。现有 XVID FourCC 样片是 ASP L5 信令的越级压力流，实际无 B 帧，不计合规目标。"
+  },
+  {
+    "id": "h263",
+    "decoder": "omxh263videodec",
+    "skip_reason": "标准 Baseline 短头不支持 1920x1080；当前无 1080p60 标准目标样片。CIF 降规格对照单列，不用 H.263+ 代替。"
+  },
+  {
+    "id": "wmv9-vc1",
+    "skip_reason": "截图无正向目标；当前私有 Tina 配置无对应 stanza 或已注册 OMX factory。"
+  },
+  {
+    "id": "vp6",
+    "skip_reason": "截图无正向目标；omxvp6videodec 未注册（GstOMXVP6Dec 类型无效）。"
+  },
+  {
+    "id": "sorenson-spark",
+    "skip_reason": "截图无正向目标；omxflv1videodec 未注册（GstOMXFLV1Dec 类型无效）。"
+  },
+  {
+    "id": "avs2",
+    "skip_reason": "截图无正向目标；当前无对应 stanza 或已注册 OMX factory。AVS factory 不是 AVS2 别名。"
+  }
+]

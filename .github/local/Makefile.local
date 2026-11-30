@@ -1,0 +1,4 @@
+# Local extension point from the rsdk-generated Makefile (a5af215).
+.PHONY: devcontainer_setup
+devcontainer_setup:
+	sh .devcontainer/setup.sh

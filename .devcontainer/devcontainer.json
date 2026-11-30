@@ -1,0 +1,17 @@
+{
+    "name": "libva-cedarc",
+    "customizations": {
+        "vscode": {
+            "extensions": [
+                "ms-vscode.cpptools-extension-pack",
+                "ms-vscode.makefile-tools"
+            ],
+            "settings": {
+                "terminal.integrated.defaultProfile.linux": "bash"
+            }
+        }
+    },
+    "image": "mcr.microsoft.com/devcontainers/base:trixie",
+    "overrideCommand": true,
+    "updateContentCommand": "sh .devcontainer/setup.sh"
+}

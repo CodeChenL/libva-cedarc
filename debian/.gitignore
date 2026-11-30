@@ -1,0 +1,7 @@
+/.debhelper/
+/build/
+/debhelper-build-stamp
+/files
+/libva-cedarc/
+/*.debhelper.log
+/*.substvars

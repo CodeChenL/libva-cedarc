@@ -1,0 +1,50 @@
+[
+  {
+    "id": "mpeg2-main-hl-1080p30-control",
+    "input": "../../.qa/omx-full-inputs/mpeg2-main-hl-1080p30-180f.mp4",
+    "decoder": "omxmpeg2videodec",
+    "demux": "qtdemux",
+    "demux_pad": "video_0",
+    "parser": "mpegvideoparse",
+    "caps": "video/mpeg, mpegversion=(int)2, systemstream=(boolean)false, parsed=(boolean)true",
+    "expected_frames": 180,
+    "sha256": "275eae1bbef47ef2b77b9f92d0b8dadf2f13f02502e36d6b17fc1354b2951d81"
+  },
+  {
+    "id": "mpeg4-sp-l5-576p25-control",
+    "input": "../../.qa/omx-full-inputs/mpeg4-sp-l5-singlepacket-576p25-150f.mp4",
+    "decoder": "omxmpeg4videodec",
+    "demux": "qtdemux",
+    "demux_pad": "video_0",
+    "parser": "mpeg4videoparse",
+    "caps": "video/mpeg, mpegversion=(int)4, systemstream=(boolean)false, parsed=(boolean)true",
+    "expected_frames": 150,
+    "sha256": "2e86d029109968acd228cd9e786bda157e82b7c55fca664f38f282ea24b754b3"
+  },
+  {
+    "id": "h263-baseline-cif-control",
+    "input": "../../.qa/omx-full-inputs/h263-baseline-cif-30000d1001-180f.avi",
+    "decoder": "omxh263videodec",
+    "demux": "avidemux",
+    "demux_pad": "video_0",
+    "parser": "h263parse",
+    "caps": "video/x-h263, variant=(string)itu, parsed=(boolean)true",
+    "expected_frames": 180,
+    "sha256": "4baebff003692028b3f8658f59b21a2416e77a9a3812a05b22930cee4dcc777e"
+  },
+  {
+    "id": "avs1-jizhun-1080p30-control",
+    "input": "../../.qa/omx-full-inputs/avs1-jizhun-1080p30-180f.avs",
+    "decoder": "omxavsvideodec",
+    "expected_frames": 180,
+    "sha256": "0a58431e3290a083d90b7a332829aa88e625a63d26f3d6aff09d39acf51c109c",
+    "skip_reason": "仅 AVS1 JiZhun 裸流诊断，软件参考有 weighted prediction 警告。本机无 avsparse，未验证按帧拆包进入 video/x-cavs；不让 filesrc 的任意块直送 OMX。"
+  },
+  {
+    "id": "xvid-asp-l5-576p25-control",
+    "input": "../../.qa/omx-full-inputs/xvid-asp-l5-576p25-149f.avi",
+    "expected_frames": 149,
+    "sha256": "315bb0916c675529434948862073a00e9eba66d057f329b83ff1107f8e917dd3",
+    "skip_reason": "专用 omxxvidvideodec 未注册；仅保留带 B 帧的 ASP 功能输入，封装有一帧空档，不用于严格 CFR 测速。"
+  }
+]

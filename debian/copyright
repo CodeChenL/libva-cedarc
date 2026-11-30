@@ -1,0 +1,14 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: libva-cedarc
+
+Files: *
+Copyright: Not declared by upstream.
+License: Not-Declared
+ The upstream project has not declared a release license. This packaging
+ metadata does not grant redistribution rights. The package is for local
+ builds only until the project and linked toolchain licensing is resolved.
+ .
+ The packaging layout is adapted from output of rsdk's infra-package
+ generator at a5af21587631136fc0860791a923c81178defaea. The template's
+ generated project license was not imported. CedarC vendor libraries and
+ SDK headers are external dependencies, not part of this package.
