@@ -12,6 +12,6 @@ CUSTOM_DEBUILD_ARG ?=
 # Chain the hooks so parallel make cannot run them out of order.
 post_debuild: debuild
 debuild: pre_debuild
-	$(CUSTOM_DEBUILD_ENV) $(DEBUILD) --no-lintian --no-sign -b $(CUSTOM_DEBUILD_ARG)
+	$(CUSTOM_DEBUILD_ENV) $(DEBUILD) --no-lintian --no-sign -b $(CUSTOM_DEBUILD_ARG) -aarm64
 
 pre_debuild: debian

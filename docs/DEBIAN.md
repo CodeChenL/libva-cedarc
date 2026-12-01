@@ -7,34 +7,56 @@
 
 ## 构建
 
-在已有依赖的 Debian Trixie arm64 环境中执行：
+在准备好依赖的项目 Debian Trixie 开发容器中执行：
 
 ```sh
 make deb
 ```
 
-这会执行未签名的二进制包构建，产物由 Debian 工具写到源目录上一级。构建与运行均依赖
+目标包架构为 **arm64**，不是要求构建机为 arm64。amd64 容器运行本机的 Cargo、rustc、bindgen 和
+debhelper；Rust 使用 AArch64 标准库，GNU 交叉工具链链接目标库。Debian 工具将未签名的包写到源码目录上一级。构建与运行均依赖
 A733 本地供应的 `libcedarc-dev-2.0.0-arm64`；其中 `2.0.0` 是包名的一部分，
 `1.0.7` 是已验的 Debian 包版本，也是打包依赖的下限，不锁定精确修订。新修订仍须兼容目标 ABI，
 不自动算作通过板验。该包同时提供头和运行库，不在 Debian 官方仓库中。完整依赖见
 `debian/control`。`make deb` 不会自动下载厂商库、安装软件或更改默认 VA 驱动。
 
-已用 Debian Trixie arm64 开发容器的 Rust 1.85.1、bindgen 0.71.1 和 debhelper 13 完成
-一次完整的 `make deb`，生成主包和 `-dbgsym` 包。该检查不涉及安装产物或访问板端设备。
-
 ## 开发容器
 
-[`.devcontainer/devcontainer.json`](../.devcontainer/devcontainer.json) 来自同一次 RSDK 生成，
-保留 Trixie 基础镜像和依赖准备 hook，不挂载 Docker socket 或宿主工作区的上一级目录。
-请在原生 arm64 主机打开容器。缺少匹配 CedarC 包时，准备脚本只给出提示，不安装厂商包。
-在容器内从本地软件源或已有 `.deb` 提供该依赖后，运行：
+[项目开发容器](../.devcontainer/devcontainer.json)沿用 RSDK 的 `make devcontainer_setup` 入口，不强制镜像平台，也不需要 QEMU。
+该目标注册 arm64 架构、更新 apt 索引，再执行 `apt-get build-dep --host-architecture=arm64 .`；
+依赖只在 [`debian/control`](../debian/control) 声明。只挂载源码和接收产物的 `build/packages/`，不挂载 Docker socket 或宿主上级目录。
+
+若容器内的 apt 源已提供 CedarC SDK，在宿主的仓库根目录执行 `devcontainer up --workspace-folder .` 即可准备依赖。
+若 SDK 只有本地 `.deb`，首次启动先跳过生命周期命令，以便在解析构建依赖**之前**提供它：
 
 ```sh
-sh .devcontainer/setup.sh
-make deb
+devcontainer up --workspace-folder . --skip-post-create
+devcontainer exec --workspace-folder . dpkg --print-architecture   # x86_64 宿主应为 amd64
 ```
 
-准备脚本只在容器内安装 Debian 构建依赖；不把本地 CedarC 包写进镜像或构建产物。
+将 `CID` 设为 `up` 输出的 `containerId`，`SDK` 设为你已有的厂商 arm64 `.deb` 路径：
+
+```sh
+devcontainer exec --workspace-folder . sudo dpkg --add-architecture arm64
+docker cp "$SDK" "$CID:/tmp/local-cedarc-sdk.deb"
+devcontainer exec --workspace-folder . sudo dpkg -i /tmp/local-cedarc-sdk.deb
+devcontainer exec --workspace-folder . sudo rm /tmp/local-cedarc-sdk.deb
+```
+
+随后仍在宿主运行：
+
+```sh
+devcontainer exec --workspace-folder . make devcontainer_setup
+devcontainer exec --workspace-folder . make deb
+```
+
+新建容器会把 `/workspaces` 的产物写到宿主 `build/packages/`，包括主包、调试包和 `.buildinfo`。
+已运行的旧容器不会自动增加该挂载：可在容器内可写父目录的源码副本执行 `make deb`，
+或先保存旧容器可写层中的文件，再重建。构建依赖只安装到容器，产物不含厂商 SDK。
+
+上述 SDK 安装步骤仅用于开发容器。Tina 1.5.5 的整包还包含系统 OMX、编码库和 `/etc/cedarc.conf`；
+`preinst` 和 `postinst` 有移动、还原现有配置的分支。不要为了核对 HEVC 九库在共享板上重装 SDK。
+候选整包及其与板端的差异见[九库对照](OMX-DECODE-TARGETS.md#hevc-main10-元数据-abi)。
 
 ## 二进制内容
 

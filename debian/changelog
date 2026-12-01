@@ -1,3 +1,10 @@
+libva-cedarc (0.1.0-13) UNRELEASED; urgency=medium
+
+  * Cross-build the arm64 packages with native build tools in the Debian
+    development container.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Mon, 30 Nov 2026 10:45:00 +0000
+
 libva-cedarc (0.1.0-12) UNRELEASED; urgency=medium
 
   * Select verified MPEG-4 and HEVC Main 8-bit decode paths automatically,

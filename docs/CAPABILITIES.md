@@ -8,7 +8,7 @@ SHA 标识板测样本和产物，不是能力开关。能力上报、缓冲区�
 | 解码 | H.264 Constrained Baseline | A733 已验证独立 IDR 走硬件，NV12 PRIME2 导入，像素与软解相同。不是完整的 CB profile 验收。 |
 | 解码 | H.264 Main / High | 转译覆盖逐行 8-bit、I/P/B、POC 0/2。High L4.2 1080p60 单片样片用原版 FFmpeg 与原装 `omxh264dec` 各验 **150/150**，可见像素逐帧 SHA 与软解一致，核对原时间轴和自然结束。原版 FFmpeg NV12 `-f null` 中位／最慢 **73.316／73.222 fps**，原装 OMX YV12 `fakesink` **90.172／87.391 fps**。 |
 | 解码 | H.264 High 10 | 原样 FFmpeg 7.1.5 的 VA 参数经私有离线转译，60/60 VCL 和严格软解 10-bit 显示序 SHA 一致。原生单主确实接受 NV12 外池，但像素抽样与软件 `>>2` 不符，亮度样点与 YV12 的失配一致。主线未开放 VLD；此像素阻断与 [末帧 FIXME](OMX-DECODE-TARGETS.md) 分开。 |
-| 解码 | HEVC Main10 | 匹配 anchor 与 CedarC 九库通过校验后，只开放已验 Main10 UHD I/P。4K60 样片（95.448/98.815 Mbps）输出 3840×2160 单对象 NV12，同批两版各 120/120 帧匹配软件 `>>2`。length4 与空闲 IOVA 复用默认开启；原版 FFmpeg 交错三对无读回中位/最慢：普通 **38.978/37.157 fps**，可选唤醒 **47.498/45.697 fps**，均未达 60。原片 B 帧仍为私有实验。不要求 P010。 |
+| 解码 | HEVC Main10 | 匹配 anchor 与 CedarC 九库通过校验后，只开放已验 Main10 UHD I/P。length4 与空闲 IOVA 复用默认开启。`0.1.0-13` 配 Tina 1.5.5 系统 SDK 实板输出 3840×2160 单对象 NV12，120/120 帧匹配软件 `>>2`，PTS/DTS 与自然 EOF 通过。95.448/98.815 Mbps 样片无读回三轮中位／最慢 **47.600／47.582 fps**，未达 60。B 帧仍为私有实验。 |
 | 解码 | HEVC Main（8-bit） | 匹配九库后自动开放 3840×2160 单片 IDR/I、P，输出单主线性 NV12，默认使用四字节 NAL 长度。Annex B 已用原版 FFmpeg 验 25 fps 短片 40/40、近百兆 UHD60 120/120。两种分帧均通过近百兆片 120/120 全帧像素、PTS 与自然 EOF。无读回 A/B 中位／最慢 **33.522／33.075 → 41.722／41.711 fps**，目标为 60 fps。 |
 | 解码 | JPEG Baseline | 已板验小图 320×256 及 1920×1080 的逐行 4:2:0 单扫描 MJPEG。1080p60 同片原版 FFmpeg 与原装 OMX 各 300/300，可见像素 SHA 逐帧相同，均自然结束。`0.1.0-9` 在匹配的八个实载库下默认复用三个已归还映射。原版 FFmpeg NV12 `-f null` 三轮中位／最慢 **88.028／87.527 fps**。原装 OMX YV12 `fakesink` 同片为 **88.781／88.773 fps**。 |
 | 解码 | MPEG‑2 Simple / Main | 320×256 的 Simple 独立 I 图像在同一预导出 DMA-BUF 内与软解的各分量最大差 1。FFmpeg 7.1.5 的 VAAPI 客户端对原 MKV 交付一帧并到达 EOF；保留 `AV_EF_EXPLODE`，只禁用硬解不更新计数的**软件**错误隐藏。裸 ES 最后一个 VA slice 携带 sequence-end 时的拒绝已修复，离线与无结束码版本重建为相同 AU，尚未重做板测。主线只开放小图逐行 Simple I；Main 私有候选在 1080p30 首 I 绑定后，未从 SDK 得到当前图完成，不开放连续 GOP。 |
@@ -43,10 +43,11 @@ MPEG‑2 Main 的 B 帧转译已用含 14 个 B 图像的 25 帧闭合 GOP 样�
 
 **H.264 High 跨 GOP 验收：** BBB 1080p60 原片前 360 帧与同一 MP4 的软解逐帧一致。独立的无回读测试中，360 帧完成解码、同步和 DRM 导入共 4.022 秒（约 89.5 fps）；354 次释放后重用均保持同一 DMA-BUF 对象。这不是显示性能或 DRAM 带宽测量。
 
-**HEVC 运行库身份：** 两个都标为 `1.0.7` 的 arm64 包包含完全相同的
-`libawh265.so`（SHA-256 前缀 `6adc1bba`），但 FBM 不同：`/work/tina`
-中的包为 `711db0ea`，已观察到不匹配的板端库为 `4e62691f`。因此只比较
-包版本或 HEVC 插件不能确认兼容性，不能据此打开 HEVC 硬解。
+**HEVC 运行库兼容性。** `0.1.0-13` 配 163 板原系统 SDK 的 Main10 I/P 首帧验收失败。
+同为 `1.0.7`，原系统 FBM（`4e62691f`）与新装 FBM（`711db0ea`）的 `VideoPicture` 等大，
+但前者为 `pMetaData` 分配 64 B，后者为 24,856 B；共用的 HEVC 插件（`6adc1bba`）要求后者的容量。
+这是元数据 ABI 差异，不是由 SHA 推断的能力。当前驱动没有公开容量查询可据以拦截，**不要在该不兼容组合上使用此路径**。
+见[同片取栈与容量核对](OMX-DECODE-TARGETS.md#hevc-main10-元数据-abi)。
 
 **板端状态：** 新内核 `6.6.98-16+edid1-aw2511` 下 VE0 和 VE2 均绑定 `sunxi-cedar`，`/dev/cedar_dev_ve2` 已出现；授权后普通用户也能访问 `/dev/dma_heap/reserved`。可枚举三个编码入口不等于编码成功；实测情况见 [HIL 矩阵](HIL-MATRIX.md)，不是另一个驱动的 `/dev/video1` 测试。
 

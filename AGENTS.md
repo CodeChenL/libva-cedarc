@@ -29,12 +29,14 @@
 ## 构建与离线验证
 
 - 以 GNU Make 为入口；`make -j all` / `make -j rust` 构建驱动和 anchor，`make rust-driver` 只构建驱动。Cargo 按锁文件离线构建，保持现有无外部 crate 的依赖边界。生成的绑定和产物留在 `BUILD`，样片生成、测试、HIL 不作为生产构建依赖。
+- Debian 部署包按 RSDK 的交叉构建方式在项目开发容器中执行 `make deb`。依赖统一在 `debian/control` 声明；容器启动用 `make devcontainer_setup` 调用 `apt-get build-dep`，不另写安装脚本或维护第二份包名清单。构建机可以是 amd64；Cargo、rustc 和 bindgen 在构建机运行，目标库、SDK 和 `.deb` 对应 arm64。不得用 QEMU 运行 arm64 开发容器来代替交叉构建。
 - 按 [Rust 构建说明](docs/rust.md) 使用匹配的系统/SDK 头。AArch64 交叉 bindgen 用目标 sysroot 和 Clang 参数，宿主测试头单独指定；生成物需兼容板端 glibc。默认和唤醒版用独立 `BUILD`；交叉构建唤醒 anchor 的 `WAKE_RUNTIME_DIR` 是板端匹配 SDK 的实际绝对路径。进程环境选择匹配的驱动与 anchor，不混用不同构建或更改系统默认。
 - 先做与改动相称的离线回归。`make rust-check` 汇总 `rust-check-codecs`、`rust-check-encode`、`rust-check-submit`；改到 VP9 P2 另跑 `make rust-check-vp9-p2`。生产实现、ABI 或链接变更核对相应 AArch64 构建、符号及无项目 C 对象。模拟、源码分析、QEMU 无设备加载和真实板验分开记录，不能互相代替。
 
 ## 实板授权与准入
 
-- 无明确授权不运行 HIL。授权后同板只由一个 owner 持 `~/.cedar-hil.lock` 操作，SSH 严格核对主机密钥。锁内确认 boot、VE0/VE2 IRQ、运行时 PM、模块引用、设备持有者和其他媒体进程；编码另核实际 CMA heap、权限与分配，不把全局空闲量当最大连续块。
+- 无明确授权不运行 HIL。对 163 板，控制机上的整批操作须由 `flock -x /tmp/opencode/remote-163 <HIL命令>` 包住，从首次 SSH、传包到验收和清理结束都不释放。先取本地锁，再取板端 `~/.cedar-hil.lock`；锁被占用就阻塞等待，不轮询、不删锁、不驱逐持锁者。SSH 严格核对主机密钥；两把锁都取得后重新确认 boot、VE0/VE2 IRQ、运行时 PM、模块引用、设备持有者和其他媒体进程，再决定是否可提交。编码另核实际 CMA heap、权限与分配，不把全局空闲量当最大连续块。
+- HIL 部署使用从待测源码经 `make deb` 构建的 `libva-cedarc` Debian arm64 主包，不单独复制驱动或 anchor，不用旧包代替。传输前后核对包 SHA、版本和架构；验收时确认实际加载的是该包的驱动与 anchor。包管理器安装不等于授权升级系统依赖或改变默认 VA 驱动。
 - 同一批保持同 boot、运行库和配置。共享 DRM，不停 KDE；`VE0 active` 本身不等于占用或泄漏。前次进程退出/归还未证、现有 owner、异常 IRQ 或清理不明时停止提交，不靠强杀、重启或写 PM 强行准入。退出后查 IRQ、设备/模块引用和 PM，关闭临时 fd、清理本轮私有暂存；未确认清理标记 HOLD。
 - 用 `LIBVA_DRIVERS_PATH` 等进程私有设置，不安装或替换系统库、改设备权限/内核绑定、改频率、启动项或 CMA 配置，也不重启，除非用户为该操作明确授权。授权板测不等于授权提交或推送；后两者分别需要用户的当前明确指示。
 

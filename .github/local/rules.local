@@ -10,23 +10,31 @@ override package_hevc_manifest := native/runtime_hevc.h
 override package_hevc_dir := $(shell awk -F '"' '/^#define CC_HEVC_PACKAGED_RUNTIME_DIR /{print $$2}' $(package_hevc_manifest))
 override package_hevc_libs := $(shell awk -F '"' '/^[[:space:]]*X/{print $$2}' $(package_hevc_manifest))
 
-.PHONY: override_dh_auto_build override_dh_auto_install override_dh_auto_clean check-package-hevc
-check-package-hevc:
+ifneq ($(DEB_BUILD_ARCH),$(DEB_HOST_ARCH))
+# Use native pkgconf with only target .pc files, not the build machine's defaults.
+package_cross_args := CC="$(DEB_HOST_GNU_TYPE)-gcc" \
+	CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="$(DEB_HOST_GNU_TYPE)-gcc" \
+	PKG_CONFIG=pkgconf PKG_CONFIG_PATH= \
+	PKG_CONFIG_LIBDIR="/usr/lib/$(DEB_HOST_MULTIARCH)/pkgconfig:/usr/share/pkgconfig" \
+	BINDGEN_CLANG_ARGS="--sysroot=/ -isystem /usr/$(DEB_HOST_GNU_TYPE)/include -isystem /usr/include/$(DEB_HOST_MULTIARCH)"
+endif
+
+.PHONY: override_dh_auto_build override_dh_auto_install override_dh_auto_clean check-package-layout
+check-package-layout:
+	@test "$(DEB_HOST_ARCH)" = arm64 || { echo "libva-cedarc requires an arm64 package target" >&2; exit 1; }
 	@test "$(package_hevc_dir)" = "/usr/lib/$(DEB_HOST_MULTIARCH)/libva-cedarc/hevc-matched" \
 		&& test "$(words $(package_hevc_libs)):$(words $(sort $(package_hevc_libs)))" = 9:9 \
 		|| { echo "Invalid packaged HEVC runtime manifest" >&2; exit 1; }
 
-override_dh_auto_build: check-package-hevc
-	@test "$(DEB_BUILD_ARCH):$(DEB_HOST_ARCH)" = arm64:arm64 || \
-		{ echo "libva-cedarc requires a native Debian arm64 build" >&2; exit 1; }
+override_dh_auto_build: check-package-layout
 	@case "$(CEDAR_INCLUDE_DIR)" in /*) ;; *) echo "CEDAR_INCLUDE_DIR must be absolute" >&2; exit 1;; esac
 	@case "$(CEDAR_LIBRARY_DIR)" in /*) ;; *) echo "CEDAR_LIBRARY_DIR must be absolute" >&2; exit 1;; esac
 	dh_auto_build --buildsystem=makefile -- rust \
 		BUILD="$(package_build)" RUST_TARGET=aarch64-unknown-linux-gnu \
 		ANCHOR_CODECS="$(package_anchors)" CEDAR_INCLUDE_DIR="$(CEDAR_INCLUDE_DIR)" \
-		CEDAR_LIBRARY_DIR="$(CEDAR_LIBRARY_DIR)" HEVC_RUNTIME_DIR="$(package_hevc_dir)"
+		CEDAR_LIBRARY_DIR="$(CEDAR_LIBRARY_DIR)" HEVC_RUNTIME_DIR="$(package_hevc_dir)" $(package_cross_args)
 
-override_dh_auto_install: check-package-hevc
+override_dh_auto_install: check-package-layout
 	install -d "$(package_dri)" "$(package_root)$(package_hevc_dir)"
 	install -m 0644 $(addprefix $(package_build)/rust/,$(package_plugins)) "$(package_dri)/"
 	@set -eu; for name in $(package_hevc_libs); do \

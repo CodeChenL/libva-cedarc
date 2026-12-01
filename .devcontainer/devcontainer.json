@@ -12,6 +12,8 @@
         }
     },
     "image": "mcr.microsoft.com/devcontainers/base:trixie",
+    "initializeCommand": ["mkdir", "-p", "${localWorkspaceFolder}/build/packages"],
+    "mounts": ["source=${localWorkspaceFolder}/build/packages,target=/workspaces,type=bind"],
     "overrideCommand": true,
-    "updateContentCommand": "sh .devcontainer/setup.sh"
+    "updateContentCommand": "make devcontainer_setup"
 }

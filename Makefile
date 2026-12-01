@@ -22,6 +22,8 @@ check-offline: rust-check
 $(BUILD):
 	mkdir -p "$@"
 
+# On first container startup the compiler is not installed yet.
+ifneq ($(MAKECMDGOALS),devcontainer_setup)
 include mk/va-abi.mk
 include mk/cedar-encoder-abi.mk
 include mk/cedar-decoder-abi.mk
@@ -29,4 +31,5 @@ include mk/driver.mk
 include mk/anchors.mk
 include mk/check-codecs.mk
 include mk/spec-fixtures.mk
+endif
 include mk/debian.mk

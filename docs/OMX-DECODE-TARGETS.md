@@ -6,7 +6,7 @@
 
 | 解码 | 官方图片：分辨率 @ fps | 原装 OMX：实际输出 @ fps | 原生 CedarC：实际输出 @ fps | Rust VA：实际输出 @ fps |
 |---|---|---|---|---|
-| HEVC Main10 | 4K @ 60 | 未测（系统库不匹配；配套库未通过无设备预检） | 3840×2160、120/120；原片 B 流水单轮 **59.386 fps**（含 EOS）；I/P 单 AU **50.836 fps**（不含空尾） | **3840×2160**、120/120；原片 B 私有三轮 **33.35 fps**，长度前缀另测单对 **43.35 fps**；I/P 带诊断三轮 **46.03 fps**，均未达 60 |
+| HEVC Main10 | 4K @ 60 | 未测（原系统库不匹配；隔离 OMX 预检未通过） | 3840×2160、120/120；原片 B 流水单轮 **59.386 fps**（含 EOS）；I/P 单 AU **50.836 fps**（不含空尾） | **3840×2160**、120/120；`0.1.0-13` I/P 配 Tina 1.5.5 系统 SDK，无读回三轮中位／最慢 **47.600／47.582 fps**，未达 60；B 帧仍为实验 |
 | AVC 10-bit | 4K @ 30 | 3840×2176 YV12，CropMeta 声明 3840×2160，**59/60**；同对象像素抽样失败，不报 fps | YV12／NV12 各实回裁剪 3840×2160、**59/60**；两路像素抽样均失败，不报 fps | High 10 VLD 未开放；离线转译通过，尚无 VA 出图 |
 | VP9 P2 10-bit | 4K @ 60 | 默认可见 1920×1080，存储 1920×1088。`AW_AFBC_MODE=1` 可见 **3840×2160，120/120**，10-bit AFBC，`fakesink` 中位／最慢 **53.290／51.917 fps** | **3840×2160，120/120**，单主图高 8 位线性 NV12。主图直接取还，中位／最慢 **76.749／76.633 fps** | **3840×2160，120/120**，原版 FFmpeg 单输入线程高 8 位线性 NV12。与原生配对的 `-f null` 中位／最慢 **63.830／63.245 fps**（`0.1.0-11`） |
 | VP8 v0 | 1920×1080 @ 60 | **1920×1080 @ 131.38** | 未测 | **1920×1080 @ 125.90** |
@@ -52,6 +52,102 @@ HEVC 用可选唤醒构建，复用同驱动、同 anchor 和同 boot 的独立�
 同历史 Main10 近百兆流独立回归 **120/120** 高 8 位 NV12 SHA、PTS、EOF，普通构建
 中位/最慢 **38.357/37.745 fps**，三轮 IOVA GET/FREE/hit 都是 **80/80/40**，与上表
 唤醒构建（11 槽）分列。见 `.qa/hevc-main8-main10-hil.QDyLR4dL/verified.txt`。
+
+**`0.1.0-13` 整包安装 + 原系统 SDK：Main10 I/P 功能失败，未测速。** 163 板上安装的
+arm64 主包 SHA-256 为 `40787f077f67a0ccf378d91f1944c274888bc38dee0e9fa52f2bf0d9a9c7c664`。
+同一 3840×2160p60 样片（`d5f9d80d…`，120 包 / 2 秒，净荷平均／1 秒峰值
+95.448／98.815 Mbps）用板上 `/usr/bin/ffmpeg` 7.1.5 做像素验收。加载日志确认使用安装目录的
+驱动、普通 HEVC anchor 及九条包内链接指向的 SDK，未指定私有 SDK。FFmpeg 选中 VAAPI/NV12，
+创建了解码 context，最后一条日志为首个 IDR 的 `Decode to surface 0x2`，随后进程收到
+`SIGSEGV`。framehash 为 0 字节，VE0/VE2 IRQ 均未增加，不计 EOF、像素或性能通过。
+本轮系统 `libfbm.so` 为 `4e62691f…`，与历史成功组合的 `711db0ea…` 不同。上文 `0.1.0-3` 的
+120/120 来自纯 Rust 驱动 `c6a4c911…` 和私有 SDK anchor `ccb251f1…`，不是 `0.1.0-13` 包内
+anchor `aca766a0…` 的成功记录；本机 `build/rust` 留存的 `90610f21…` 也指向旧私有路径。
+这两轮不是只替换 FBM 的单变量对照。退出后模块引用为 0、无 VE 持有者，
+VE0 `active`、VE2 `suspended`，暂存目录已清理。证据：`.qa/hil-stock-deb13.8N658aLB/resumed-laa_mg8d/{board.log,report.tar.gz}`。
+
+同 boot 只读复查：12:22:12 UTC 的 audit 记录确认 `/usr/bin/ffmpeg` 的 `av:hevc:df0` 线程
+收到信号 11。未找到该进程的 core 或故障 PC；板上没有 `systemd-coredump`，`core_pattern=core`，
+当前 SSH 会话的 core 软限额为 0。FFmpeg 7.1.5 的 `ff_vaapi_decode_issue()` **先打印**
+`Decode to surface` **再调用** `vaBeginPicture`、两次 `vaRenderPicture` 和 `vaEndPicture`；
+日志只能定位到首图的提交区间，不能证明已进入 `vaEndPicture` 或某个 FBM 回调。
+与 `0.1.0-3` 成功轮相比，九份 SDK 中八份 SHA 相同。两份 `libfbm.so` 自带的 DWARF 均给出
+`sizeof(VideoPicture)=0x140`，49 个成员的位置一致，`FbmCreateInfo`、`VideoFbmInfo` 的大小也相同；
+没有发现“把 `0x140` 当 `0x150` 读取”的证据，亦不据此认定两库行为相同。当前加载日志末尾的
+两次 `libVE.so` 查找 `utils.so` 也见于同片 120/120 成功的历史私有客户端
+（`.qa/hevc-ip-length4-mainline-hil.3dUDoX6X/loader.406184`）；这个现象本身无法区分成败。本次未再提交硬件。
+详见同目录 `postmortem.wVQKWvn3/{kernel-window.log,fbm-dwarf.txt,fbm-create-contract.txt}`。
+
+**一次 GDB 取栈（不计分）：故障点在厂商 HEVC 插件的 `HevcSetNewRef+0x398`。**
+同 boot、同已安装主包、系统九库及原片，保持原版 FFmpeg 的像素验收参数。GDB 在
+`av:hevc:df0` 线程收到 `SIGSEGV` 时停住；PC 所属文件为 `libawh265.so`（`6adc1bba…`），
+文件内偏移 `0x9748`。栈从调用方到故障处为：驱动 `stream_submit` → `stream_submit_spans`
+→ `DecodeVideoStream` → `VideoEngineDecode` → `H265DecoderDecode` → `HevcDecDecodeOneFrame`
+→ `HevcSetNewRef`。这次证实首图已进入 CedarC 的解码调用；栈顶不在 Rust 或 FBM 库，
+但不能仅凭栈顶认定是哪一方提供了错误的参考图或状态。
+
+仅运行一次，framehash 仍为 0 字节，VE0/VE2 IRQ 均未增加。诊断器取栈后尝试传递原信号，
+未记录到 FFmpeg 的终止事件，GDB 自身返回 1，不作为 FFmpeg 退出码；随后持双锁只读确认
+PID 29893、TID 29895 均已消失，模块引用 0、无 VE 持有者，VE0 `active`、VE2 `suspended`，
+暂存已清。本轮是故障定位，不是功能通过或测速。证据：`.qa/hevc-gdb-single-current/run-6gwv7icr/`
+的 `stack.json`、`symbols.json`、`gdb.log`、`board.log` 和 `pid-after.log`。
+
+#### HEVC Main10 元数据 ABI
+
+同一 `libawh265.so`（`6adc1bba…`）以主 FBM 返回的 `VideoPicture` 建立当前参考图。
+离线对照该 ELF 与 GDB 记录：故障指令正在重新读取这个图对象的 `pMetaData` 字段，
+位于元数据清零之后、复制之前。它不是在读取 NV12 的 Y/UV 平面或 split‑10 低位尾区。
+
+| 同一条元数据路径 | 已核对的长度 |
+|---|---:|
+| 原系统 `libfbm.so`（`4e62691f…`）为 `pMetaData` 申请 | 64 B |
+| 历史成功的 `libfbm.so`（`711db0ea…`）为同字段申请 | 24,856 B |
+| 此版 HEVC 插件使用 | 24,856 B |
+
+两版的 `sizeof(VideoPicture)` 都是 320 B，指针位置也相同；**不同的是指针所指对象的大小**。
+Tina FBM 源码按 `sizeof(struct sunxi_metadata)` 分配，AArch64 编译器对本地旧版头（未开启可选扩展）
+和新版头分别得到 64 B、24,856 B，与两个已加载版本的分配请求吻合。项目的 FBM hook
+返回厂商原图，只替换图像平面、物理地址和 fd，不分配或改写 `pMetaData`。
+
+原系统组合的分配合同不足以满足插件，本次调用栈与此一致。取栈没有记录实际指针值或各次写入，
+不能进一步断言具体哪一个对象被损坏。现有公开 SDK 头只给出 `void *pMetaData`，未找到容量查询。
+在取得兼容库组或可靠的元数据 ABI 合同之前，不应再用这个组合提交 HEVC Main10 或测速；
+这不是对所有 Main10 实现的判定。依据为上述 `run-6gwv7icr/contract.LvEzGFOk/` 的同版 ELF 离线核对及
+`header-sizes.txt`；本轮未重跑板端。
+
+**整包来源（离线核对，不是新板测）：** Tina Debian 的 A733 清单选用
+`packages/arm64/libcedarc/libcedarc-dev_2.0.0_arm64.deb`。对两个发布版本直接读取 `.deb` 数据归档，
+按包内路径逐文件核对 SHA-256；参照是上文 `0.1.0-3` 的 `SDK.SHA256SUMS` 和本次 163 板已核实的九库清单。
+
+| Tina Debian 发布（提交） | 整包 SHA-256 | 与 `0.1.0-3` 成功九库相同 | 与 163 原系统九库相同 |
+|---|---|---:|---:|
+| 1.5.0（`57fd234`） | `229b69699184bbf7b0bade1540cc06cda50e20ccb5cd6da9f8c365d1bc1023d0` | 9/9 | 8/9，仅 FBM 不同 |
+| 1.5.5（`bfb6926`） | `8e078315e61fb261237f08c32506f88f26fb7f5730afef0aad1d10d92757d698` | 9/9 | 8/9，仅 FBM 不同 |
+
+两份包的 Debian 包名、版本、架构都是 `libcedarc-dev-2.0.0-arm64`、`1.0.7`、`arm64`。
+本地 Cubie A7A `rootfs_def` 的 `first-boot/2` 暂存包与 1.5.0 整包相同；这不说明 163 安装了它。
+两份包的 HEVC 九库相同，不能把下面的通过归因于 1.5.0 → 1.5.5 的版本升级。
+
+**`0.1.0-13` + Tina 1.5.5 九库：同片 Main10 I/P 功能通过，未测速。** 163 板同一 boot、
+同一已安装驱动（`4b6983aa…`）和普通 anchor（`aca766a0…`），保留原版 FFmpeg 7.1.5、片源和
+`/etc/cedarc.conf`。仅在测试进程的独立挂载命名空间内只读使用从 1.5.5 整包解出的九库；
+外侧同时核实系统 FBM 仍为 `4e62691f…`，内侧为 `711db0ea…`。FFmpeg 的加载日志与 SHA
+确认使用包内驱动、anchor 和候选九库。与系统 SDK 失败轮相比，九库中仅 FBM 的文件内容不同。
+
+原片 120 包全部解出，零解码错误，自然 EOF，FFmpeg 退出 0。3840×2160 的 NV12
+每帧均为 12,441,600 B，120/120 个逐帧 SHA-256 与 `>>2` 高 8 位参考一致；输出 PTS/DTS
+与源逐帧相符（`0/60` 至 `119/60`）。VE0/VE2 IRQ 增量 `+120/+0`，IOVA GET/FREE/hit
+为 `92/92/28`，释放错误 0。退出后无 VE 持有者、模块引用 0，系统九库及配置不变、暂存已清；
+未安装 SDK、未改设备 ACL。此结果不覆盖板上默认 SDK、B 帧或 UHD60 吞吐。
+证据：`.qa/hevc-sdk155-isolated/run-rdsfazuw/` 的 `board.log`、`ssh.rc`、`report.tar.gz`
+（逐帧 SHA、原始时间戳、加载日志及 `metrics.json`）。
+
+**Tina 1.5.5 整包重装为系统 SDK 后复测：功能通过，未达 UHD60。** 同一 boot 仅用 `dpkg -i` 重装上述
+arm64 SDK，除保留的 `/etc/cedarc.conf` 外，其余 44 个文件逐项匹配整包；Mesa 包版本和配置文件均未改变。
+FFmpeg 在系统挂载命名空间实载 `0.1.0-13` 驱动、普通 anchor 和九库。独立像素轮确认同片
+120/120 帧全尺寸 NV12 SHA、原始 PTS/DTS 和自然 EOF。无读回 `wrapped_avframe -f null` 从启动到退出三轮
+**47.600／47.582／48.536 fps**，中位 **47.600**、最慢 **47.582 fps**；四轮均 rc0，每轮 VE0/VE2 IRQ `+120/+0`。
+退出后无 VE 持有者、模块引用为 0，暂存已清。证据：`.qa/hevc-dpkg155-system/run-nohlb150/{board.log,report.tar.gz,ssh.rc}`。
 
 ### 0.1.0-4：近百兆 Main8 与标准 ASP
 
