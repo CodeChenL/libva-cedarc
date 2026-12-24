@@ -1,3 +1,387 @@
+libva-cedarc (0.1.0-57) UNRELEASED; urgency=medium
+
+  * Validate VideoProc geometry, per-context buffer ownership and NV12
+    regions. Synchronize copies per object and release cached CPU mappings.
+  * Pair read-only DMA-BUF synchronization, limit UHD reads to the visible
+    crop and require both FBM returns before reusing VP9 Profile 2 mappings.
+  * Repeat the MPEG-2 sequence header and extension for Simple I/P
+    submissions while keeping the decoder's end-of-stream flag clear.
+  * Release transient inputs on RenderPicture errors and preserve completed
+    decode surfaces across independent context changes.
+  * Allow validated 1080p H.264 High software uploads to overlap VE2
+    submission while keeping the input and output pinned.
+    Reuse verified VE2 input mappings for owned 1080p HEVC surfaces and
+    reclaim idle upload tracking storage before driver unload.
+  * Align VA queries and encoder heap discovery with the supported paths.
+    Restrict HEVC parameter substitutions to the verified values.
+  * Run the full driver test suite and verify the packaged AArch64 objects
+    and HEVC link targets.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Fri, 25 Dec 2026 00:58:00 +0800
+
+libva-cedarc (0.1.0-56) UNRELEASED; urgency=medium
+
+  * Avoid the redundant per-request initial-QP warning for the documented
+    stock FFmpeg QP30 compatibility path.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Sat, 12 Dec 2026 03:05:00 +0800
+
+libva-cedarc (0.1.0-55) UNRELEASED; urgency=medium
+
+  * Accept the standard HEVC slice temporal-MVP flag emitted by stock FFmpeg
+    after temporal-MVP capability negotiation.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Sat, 12 Dec 2026 02:50:00 +0800
+
+libva-cedarc (0.1.0-54) UNRELEASED; urgency=medium
+
+  * Accept the standard collocated reference index zero emitted by stock
+    FFmpeg after enabling HEVC temporal-MVP capability.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Sat, 12 Dec 2026 02:35:00 +0800
+
+libva-cedarc (0.1.0-53) UNRELEASED; urgency=medium
+
+  * Add a one-time HEVC request rejection trace for stock FFmpeg capability
+    compatibility diagnosis.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Sat, 12 Dec 2026 02:20:00 +0800
+
+libva-cedarc (0.1.0-52) UNRELEASED; urgency=medium
+
+  * Advertise HEVC Main EncSlice by default and accept the stock FFmpeg
+    parameter subset that Cedar emits as a playable SDK-compatible stream.
+    Runtime warning and documentation record the strong-intra, initial-QP and
+    CU-QP-depth substitutions.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Sat, 12 Dec 2026 02:00:00 +0800
+
+libva-cedarc (0.1.0-51) UNRELEASED; urgency=medium
+
+  * Correct HEVC diagnostics using the captured SDK packet: loop-filter
+    matches the stock request, while strong intra, picture QP 30 and CU-QP
+    delta depth remain fixed output differences.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Sat, 12 Dec 2026 01:10:00 +0800
+
+libva-cedarc (0.1.0-50) UNRELEASED; urgency=medium
+
+  * Add an opt-in rejected-HEVC-packet hex trace and keep it disabled unless
+    LIBVA_CEDARC_HEVC_PACKET_TRACE=1.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Sat, 12 Dec 2026 00:45:00 +0800
+
+libva-cedarc (0.1.0-49) UNRELEASED; urgency=medium
+
+  * Accept HEVC PPS loop-filter-across-slices requests with value zero when
+    the emitted PPS also contains zero, while keeping the existing exact
+    request/output equality check.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Sat, 12 Dec 2026 00:20:00 +0800
+
+libva-cedarc (0.1.0-48) UNRELEASED; urgency=medium
+
+  * Reject a truncated HEVC PPS even when the final loop-filter bit reads as
+    the requested zero, so the packet gate cannot accept an exhausted RBSP.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Fri, 11 Dec 2026 23:55:00 +0800
+
+libva-cedarc (0.1.0-47) UNRELEASED; urgency=medium
+
+  * Propagate the HEVC PPS loop-filter-across-slices request into the
+    internal encoder configuration and require the emitted PPS bit to match
+    before publishing a coded packet.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Fri, 11 Dec 2026 23:35:00 +0800
+
+libva-cedarc (0.1.0-46) UNRELEASED; urgency=medium
+
+  * Report only the two remaining stock FFmpeg HEVC Main request mismatches
+    after geometry and picture-QP propagation: strong intra smoothing and
+    CU QP delta depth.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Fri, 11 Dec 2026 23:10:00 +0800
+
+libva-cedarc (0.1.0-45) UNRELEASED; urgency=medium
+
+  * Accept the stock FFmpeg HEVC Main geometry where a 1920x1088 coding
+    context encodes a completed 1920x1080 NV12 upload, projecting the
+    validated visible height before backend submission and packet checks.
+  * Propagate VA picture initial QP to the Cedar HEVC encoder and require
+    the emitted PPS init_qp_minus26 to match that request exactly.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Fri, 11 Dec 2026 22:35:00 +0800
+
+libva-cedarc (0.1.0-44) UNRELEASED; urgency=medium
+
+  * Cache the validated VPS/SPS/PPS prefix for the reordered UHD Main10
+    A1 decode path. Every AU still parses and checks its current VA picture,
+    slice, RPS, references and VCL, while a cache hit only updates the VCL
+    length before synchronous submission.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Fri, 11 Dec 2026 21:40:00 +0800
+
+libva-cedarc (0.1.0-43) UNRELEASED; urgency=medium
+
+  * Map H.273 BT.2020 non-constant-luminance matrix 9 to the RCQ G2D
+    BT.2020 CSC path while preserving the existing PQ/HLG transfer and
+    primaries contract.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Fri, 11 Dec 2026 20:00:00 +0800
+
+libva-cedarc (0.1.0-42) UNRELEASED; urgency=medium
+
+  * Treat vaQueryDisplayAttributes' count as output-only, matching the VA
+    header contract and avoiding a capacity read when a client allocates
+    vaMaxNumDisplayAttributes() entries without initializing the count.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Fri, 11 Dec 2026 19:10:00 +0800
+
+libva-cedarc (0.1.0-41) UNRELEASED; urgency=medium
+
+  * Tighten the standard query API audit: reject a non-empty VideoProc
+    filter list without a filter-buffer array, preserve stock FFmpeg's
+    uninitialized pipeline-capability compatibility path, and document the
+    capacity/error behavior of the image, surface, display and empty-list
+    queries.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Fri, 11 Dec 2026 18:30:00 +0800
+
+libva-cedarc (0.1.0-40) UNRELEASED; urgency=medium
+
+  * Let a validated imported linear NV12 surface derive a synchronized
+    read/write CPU image from its original DMA-BUF and export that object
+    again without allocating or replacing the backing. `vaGetImage` and
+    `vaPutImage` now handle the same imported object under ownership guards,
+    and external surface copy rejects active VideoProc sources and targets
+    while VPP identity copy remains internal.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Fri, 11 Dec 2026 12:00:00 +0800
+
+libva-cedarc (0.1.0-39) UNRELEASED; urgency=medium
+
+  * Accept composed linear NV12 PRIME2 surfaces with validated non-default
+    pitches and UV offsets, and let vaCopy copy visible rows between
+    compatible backings with different layouts.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Fri, 11 Dec 2026 00:10:00 +0800
+
+libva-cedarc (0.1.0-38) UNRELEASED; urgency=medium
+
+  * Report a frame-level decode failure through vaQuerySurfaceError while
+    preserving the absence of per-macroblock coordinates.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Fri, 11 Dec 2026 00:03:00 +0800
+
+libva-cedarc (0.1.0-37) UNRELEASED; urgency=medium
+
+  * Expand the verified VideoProc context pool from two to four so
+    standard clients can chain four independent VA processing filters.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Thu, 10 Dec 2026 23:56:00 +0800
+
+libva-cedarc (0.1.0-36) UNRELEASED; urgency=medium
+
+  * Allow two independent VideoProc contexts so standard clients can chain
+    VA processing filters while keeping buffers and staging DMA-BUFs
+    context-local.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Thu, 10 Dec 2026 23:45:00 +0800
+
+libva-cedarc (0.1.0-35) UNRELEASED; urgency=medium
+
+  * Compose explicit SDR matrix/range conversion with standard VideoProc
+    rotation and mirroring through a third cached NV12 G2D pass.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Thu, 10 Dec 2026 23:30:00 +0800
+
+libva-cedarc (0.1.0-34) UNRELEASED; urgency=medium
+
+  * Implement explicit SDR matrix and range conversion in VideoProc with
+    two G2D CSC passes through a cached exact-output-size ARGB8888
+    DMA-BUF, while rejecting unverified BT.2020, primary, transfer and
+    chroma-site conversion.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Thu, 10 Dec 2026 23:05:00 +0800
+
+libva-cedarc (0.1.0-33) UNRELEASED; urgency=medium
+
+  * Support standard VideoProc rotation combined with scaling through a
+    cached exact-output-size G2D staging DMA-BUF, allowing a single
+    vapostproc request to rotate and resize the same surface.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Fri, 11 Dec 2026 01:00:00 +0800
+
+libva-cedarc (0.1.0-32) UNRELEASED; urgency=medium
+
+  * Expand the verified VideoProc surface envelope to 4096x3840 so
+    standard 4K landscape decoding can rotate to a 2160x3840 portrait
+    output, backed by tested system DMA-BUF G2D rotation.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Fri, 11 Dec 2026 00:20:00 +0800
+
+libva-cedarc (0.1.0-31) UNRELEASED; urgency=medium
+
+  * Add verified NV12 VideoProc rotation and horizontal/vertical mirroring
+    through the G2D rotate engine, including post-rotation output-size
+    validation and standard pipeline capability advertisement.
+  * Allow generic even-sized NV12 surfaces through the verified 4096x2304
+    allocation bound while retaining context-specific geometry checks.
+  * Let the primary data context and VideoProc context submit independently
+    instead of treating an in-flight decode or transform as a global surface
+    conflict.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Thu, 10 Dec 2026 23:55:00 +0800
+
+libva-cedarc (0.1.0-30) UNRELEASED; urgency=medium
+
+  * Advertise the NV12 pixel format and supported VideoProc color standards
+    through pipeline caps so clients can negotiate metadata instead of
+    treating the VPP as default-color-only.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Thu, 10 Dec 2026 23:30:00 +0800
+
+libva-cedarc (0.1.0-29) UNRELEASED; urgency=medium
+
+  * Accept the standard nearest-neighbor, bilinear and advanced VideoProc
+    interpolation flags together with the scaling modes, and advertise them
+    through the G2D-backed pipeline caps.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Thu, 10 Dec 2026 22:30:00 +0800
+
+libva-cedarc (0.1.0-28) UNRELEASED; urgency=medium
+
+  * Emit one-time diagnostics for rejected VideoProc pipelines and failed
+    G2D backend submissions, including flags and source/output geometry.
+  * Restrict partial VideoProc output to the target width so only transparent
+    top-aligned height padding is accepted, avoiding G2D UV writes outside a
+    narrower requested region.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Thu, 10 Dec 2026 21:00:00 +0800
+
+libva-cedarc (0.1.0-27) UNRELEASED; urgency=medium
+
+  * Add an NV12 G2D BITBLT path for VideoProc crop and scaling.
+  * Accept the standard default, fast, HQ and non-linear anamorphic scaling
+    flags through one G2D scaler, validate actual linear DMA-BUF layouts and
+    advertise VPP read/write surface usage.
+  * Export completed exact-layout VPP uploads as read-only PRIME2 surfaces
+    while retaining the checked CPU copy for identity.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Fri, 11 Dec 2026 04:00:00 +0000
+
+libva-cedarc (0.1.0-26) UNRELEASED; urgency=medium
+
+  * Raise the VideoProc identity configuration, surface and pipeline
+    bounds to the verified 4096x2304 hardware-surface limit.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Fri, 11 Dec 2026 03:00:00 +0000
+
+libva-cedarc (0.1.0-25) UNRELEASED; urgency=medium
+
+  * Allow one standard VideoProc identity context to coexist with the
+    primary decode or encode context. Buffer ownership now follows the
+    creating context so destroying VideoProc cannot discard decode or
+    encode submissions.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Fri, 11 Dec 2026 02:00:00 +0000
+
+libva-cedarc (0.1.0-24) UNRELEASED; urgency=medium
+
+  * Advertise the standard VAProfileNone / VAEntrypointVideoProc identity
+    path for same-size linear NV12 surfaces. Reject filters, scaling,
+    rotation, color conversion, composition, HDR metadata and additional
+    outputs instead of silently ignoring them.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Fri, 11 Dec 2026 01:00:00 +0000
+
+libva-cedarc (0.1.0-23) UNRELEASED; urgency=medium
+
+  * Reject overlapping synchronous surface copies with busy while an async
+    copy still owns either surface.
+  * Emit a one-time diagnostic naming the four stock HEVC encoding fields
+    that the current CedarC SDK cannot represent.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Fri, 11 Dec 2026 00:00:00 +0000
+
+libva-cedarc (0.1.0-22) UNRELEASED; urgency=medium
+
+  * Execute surface-to-surface asynchronous vaCopy requests on a worker
+    thread. Surface sync, export, image operations and destruction wait for
+    queued copies before using or releasing the backing.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Thu, 10 Dec 2026 23:00:00 +0000
+
+libva-cedarc (0.1.0-21) UNRELEASED; urgency=medium
+
+  * Let vaSyncBuffer wait for asynchronous copies on any known buffer
+    object. Nonblocking sync returns busy while a copy is queued, and finite
+    timeouts return timed out without waiting indefinitely.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Thu, 10 Dec 2026 22:00:00 +0000
+
+libva-cedarc (0.1.0-20) UNRELEASED; urgency=medium
+
+  * Execute asynchronous buffer-to-buffer vaCopy requests on a worker
+    thread. Buffer map, coded-buffer sync, destroy and display termination
+    wait for queued copies before releasing their storage.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Thu, 10 Dec 2026 21:00:00 +0000
+
+libva-cedarc (0.1.0-19) UNRELEASED; urgency=medium
+
+  * Accept the standard asynchronous vaCopy flag for buffer and surface
+    copies. The current backend completes the operation before returning
+    and emits a one-time warning instead of rejecting the request.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Thu, 10 Dec 2026 20:00:00 +0000
+
+libva-cedarc (0.1.0-18) UNRELEASED; urgency=medium
+
+  * Expose the HEVC encoder feature and block-size configuration
+    attributes so standard clients request the verified 32x32 CTU,
+    8x8 minimum coding block, SAO, temporal MVP and transform hierarchy
+    subset instead of guessed defaults.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Thu, 10 Dec 2026 19:00:00 +0000
+
+libva-cedarc (0.1.0-17) UNRELEASED; urgency=medium
+
+  * Advertise standard H.264 Baseline, Constrained Baseline and Main
+    encoding for the verified 1080p upload shape, using structural packet
+    validation without requiring an internal strict-decoder callback.
+  * Accept the macroblock-aligned 1920x1088 H.264 encoder context with a
+    completed 1920x1080 visible upload for all advertised AVC profiles.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Thu, 10 Dec 2026 18:00:00 +0000
+
+libva-cedarc (0.1.0-16) UNRELEASED; urgency=medium
+
+  * Add read-only NV12 image derivation for MPEG-4 Part 2.
+  * Enable the 720x576 Simple Profile single-packet I/P decode path.
+  * Reuse verified returned IOVA mappings for exact UHD VP9 Profile 0
+    decoding after both SDK and display ownership have been returned.
+  * Default the same verified returned-mapping reuse for exact AVC
+    3840x2160 and 4096x2304 decode surfaces.
+  * Track each H.264 picture successfully drained from the SDK display
+    queue on verified <=1920x1088 streams, while retaining the original
+    selected-frame return fallback and keeping exact UHD behavior separate.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Tue, 01 Dec 2026 09:28:00 +0000
+
+libva-cedarc (0.1.0-15) UNRELEASED; urgency=medium
+
+  * Add read-only high-eight-bit image views for verified split-10 surfaces.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Tue, 01 Dec 2026 08:58:00 +0000
+
+libva-cedarc (0.1.0-14) UNRELEASED; urgency=medium
+
+  * Accept complete VP8 access units submitted through VA-API.
+  * Derive read-only NV12 images from completed decoder surfaces.
+
+ -- Jiali Chen <chenjiali@radxa.com>  Tue, 01 Dec 2026 08:38:00 +0000
+
 libva-cedarc (0.1.0-13) UNRELEASED; urgency=medium
 
   * Cross-build the arm64 packages with native build tools in the Debian
