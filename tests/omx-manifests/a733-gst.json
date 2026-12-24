@@ -1,0 +1,150 @@
+{
+  "fixtures": {
+    "hevc-main10-ip.mp4": {
+      "sha256": "d5f9d80ded38d8870eb526fc223dd79aa63570d737053d14d3d9f23e734594c1",
+      "frames": 120, "size": [3840, 2160], "demux": "qtdemux", "parser": "h265parse",
+      "caps": "video/x-h265,stream-format=(string)byte-stream,alignment=(string)au",
+      "reference": ["hevc-main10-ip-reference.sha256", "422709e6231c1f35c51d5f1a7f6e8908974095639c332280af34299134e60953"]
+    },
+    "hevc-main10.mp4": {
+      "sha256": "07f83cc9a10b0da2dd0d3896d9a7059d721cc025a72e5a9e63fba3603d2f0771",
+      "frames": 120, "size": [3840, 2160], "demux": "qtdemux", "parser": "h265parse",
+      "caps": "video/x-h265,stream-format=(string)byte-stream,alignment=(string)au",
+      "reference": ["hevc-main10-reference.sha256", "b51dae1b62627b601ea7b706c460e9532a2e3608c32e84ca9d07bc770f6749d8"]
+    },
+    "mjpeg.avi": {
+      "sha256": "10e1327e00543fb1d0e1c653db01012b18ad763d52559464e0a45848a0f00ccc",
+      "frames": 300, "size": [1920, 1080], "demux": "avidemux", "parser": "jpegparse",
+      "caps": "image/jpeg",
+      "reference": ["mjpeg-reference.sha256", "096bdaf84536f0427af98f8dfed46ba551282628e73776c6509ef2777f91c3dd"]
+    },
+    "vp8.ivf": {
+      "sha256": "74024c8e3a474844b6a01ff0d8f10cdcfffa6df647814777c46745035e833bef",
+      "frames": 600, "size": [1920, 1080], "parser": "ivfparse", "caps": "video/x-vp8",
+      "reference": ["vp8-reference.sha256", "09a68fc60900f372034a7704521a65184b13bd634fc5fc11e3d40157a40a76b9"]
+    },
+    "vp9-p2-default.ivf": {
+      "sha256": "62fe454ec5706abe58be5deaa34babe106581adde87fac06ae2c9b4cefe0a658",
+      "frames": 120, "size": [3840, 2160], "parser": "ivfparse", "caps": "video/x-vp9",
+      "reference": ["vp9-p2-reference.sha256", "cd43dca25fc18041d7216246c15ef6d68d3ee90f64be050008c111b4b3937a75"]
+    },
+    "avc-high-1080p60.mp4": {
+      "sha256": "e0df96e1d04627933514cbd34c74816ad23a5becd577906446d79d1c1ff1d376",
+      "frames": 150, "size": [1920, 1080], "demux": "qtdemux", "parser": "h264parse",
+      "caps": "video/x-h264,stream-format=(string)byte-stream,alignment=(string)au",
+      "reference": ["avc-high-1080p60-reference.sha256", "aa62b61154e1d465727d3a39d421c13e65a50e76cc81fde36a6c3cb2d00c6436"]
+    },
+    "avc-main-1080p30.mp4": {
+      "sha256": "b37b114a4904e01ff9740ddf3423a335fc26698294bad4a9f7c000f76d9cc0ed",
+      "frames": 60, "size": [1920, 1080], "demux": "qtdemux", "parser": "h264parse",
+      "caps": "video/x-h264,stream-format=(string)byte-stream,alignment=(string)au",
+      "reference": ["avc-main-1080p30-reference.sha256", "9d30dbb1795f57aff07601734f36af3c0d65be5cbd1b0e1f8cfcd5b2374dfbfe"]
+    },
+    "avc-baseline-720p30.mp4": {
+      "sha256": "688d7cb67023131d7cb3e8435474be86f03d8646b217d0fc1e14b076ac6bf10d",
+      "frames": 60, "size": [1280, 720], "demux": "qtdemux", "parser": "h264parse",
+      "caps": "video/x-h264,stream-format=(string)byte-stream,alignment=(string)au",
+      "reference": ["avc-baseline-720p30-reference.sha256", "91db7809c289e1ce004afb5d37b41b1533eabf176e993f3820e1954cf811072b"]
+    },
+    "avc-high-1080p30-slices4.mp4": {
+      "sha256": "50c89350806f97a4ab138e8d901bc9621250cb5dc0bc56f29157bc9a707209b6",
+      "frames": 60, "size": [1920, 1080], "demux": "qtdemux", "parser": "h264parse",
+      "caps": "video/x-h264,stream-format=(string)byte-stream,alignment=(string)au",
+      "reference": ["avc-high-1080p30-slices4-reference.sha256", "8eb6eaeade0b01cabf6562352ebaeaa13c6f5af621bb4378e233690e1983cc3a"]
+    },
+    "avc-high10.mp4": {
+      "sha256": "e2a2db002ed4cb1567302bac88e216dfde44ae996b7ee6d2345d92c00a501175",
+      "frames": 60, "size": [3840, 2160], "demux": "qtdemux", "parser": "h264parse",
+      "caps": "video/x-h264,stream-format=(string)byte-stream,alignment=(string)au"
+    },
+    "mpeg1-stress.avi": {
+      "sha256": "8a67998177aa5051c2e0e08ddd6386ea4d35ee8b10958c3c69b75a359be92ab4",
+      "frames": 300, "size": [1920, 1080], "demux": "avidemux", "parser": "mpegvideoparse",
+      "caps": "video/mpeg,mpegversion=(int)1,systemstream=(boolean)false"
+    },
+    "mpeg2-stress.mp4": {
+      "sha256": "662c2575212f6db0c0bd4c32dfc88274170b094813f7caa850468e71e85b1d69",
+      "frames": 300, "size": [1920, 1080], "demux": "qtdemux", "parser": "mpegvideoparse",
+      "caps": "video/mpeg,mpegversion=(int)2,systemstream=(boolean)false,parsed=(boolean)true"
+    },
+    "mpeg2-main-hl-1080p30-control.mp4": {
+      "sha256": "275eae1bbef47ef2b77b9f92d0b8dadf2f13f02502e36d6b17fc1354b2951d81",
+      "frames": 180, "size": [1920, 1080], "demux": "qtdemux", "parser": "mpegvideoparse",
+      "caps": "video/mpeg,mpegversion=(int)2,systemstream=(boolean)false,parsed=(boolean)true"
+    },
+    "mpeg4-stress.mp4": {
+      "sha256": "8ff456aa3ad8ea9d628035760b904aaa08e433a52aa9b1c6c4e7ec7894c84c66",
+      "frames": 300, "size": [1920, 1080], "demux": "qtdemux", "parser": "mpeg4videoparse",
+      "caps": "video/mpeg,mpegversion=(int)4,systemstream=(boolean)false,parsed=(boolean)true",
+      "reference": ["mpeg4-stress-reference.sha256", "7d0039a65239628f77cf1e57e86c69a4ceb5778572e68c138eb39086688ca582"]
+    },
+    "mpeg4-sp-l5-576p25-control.mp4": {
+      "sha256": "2e86d029109968acd228cd9e786bda157e82b7c55fca664f38f282ea24b754b3",
+      "frames": 150, "size": [720, 576], "demux": "qtdemux", "parser": "mpeg4videoparse",
+      "caps": "video/mpeg,mpegversion=(int)4,systemstream=(boolean)false,parsed=(boolean)true"
+    },
+    "xvid-generic-asp.avi": {
+      "sha256": "06df548e2b8c15d1a882bbf3c52663792463ea46c89281d5e60ce816277df476",
+      "frames": 300, "size": [1920, 1080], "demux": "avidemux", "parser": "mpeg4videoparse",
+      "caps": "video/mpeg,mpegversion=(int)4,systemstream=(boolean)false,parsed=(boolean)true",
+      "reference": ["xvid-generic-asp-reference.sha256", "9ec5dd3c450563167d7c3fd2085dd1c184abe5b9e5385ce83735e815125285de"]
+    },
+    "xvid-asp-l5-576p25-control.avi": {
+      "sha256": "315bb0916c675529434948862073a00e9eba66d057f329b83ff1107f8e917dd3",
+      "frames": 149, "size": [720, 576], "demux": "avidemux", "parser": "mpeg4videoparse",
+      "caps": "video/mpeg,mpegversion=(int)4,systemstream=(boolean)false"
+    },
+    "h263-baseline-cif-control.avi": {
+      "sha256": "4baebff003692028b3f8658f59b21a2416e77a9a3812a05b22930cee4dcc777e",
+      "frames": 180, "size": [352, 288], "demux": "avidemux", "parser": "h263parse",
+      "caps": "video/x-h263,variant=(string)itu,parsed=(boolean)true"
+    },
+    "h263-4cif-60.avi": {
+      "sha256": "313722bc3662feac9a597a30f12aa7f125fa2c0c1ada599feacdc78249cbec13",
+      "frames": 120, "size": [704, 576], "demux": "avidemux", "parser": "h263parse",
+      "caps": "video/x-h263,variant=(string)itu,parsed=(boolean)true"
+    },
+    "h263-16cif-30.avi": {
+      "sha256": "9dd256d08ab6ee0a8b09cd22b9173c55eaac6af16508a1920dd8ab57b35690d5",
+      "frames": 30, "size": [1408, 1152], "demux": "avidemux", "parser": "h263parse",
+      "caps": "video/x-h263,variant=(string)itu,parsed=(boolean)true"
+    },
+    "avs1-jizhun-1080p30-control.avs": {
+      "sha256": "0a58431e3290a083d90b7a332829aa88e625a63d26f3d6aff09d39acf51c109c",
+      "frames": 180, "size": [1920, 1080], "packet_rate": 30,
+      "caps": "video/x-cavs,width=(int)1920,height=(int)1080,framerate=(fraction)30/1"
+    }
+  },
+  "cases": [
+    {"id": "hevc-main10", "name": "HEVC Main10 B", "target": "MP/L5.2，4K60，10-bit，100 Mbps", "media": "hevc-main10.mp4", "omx": "omxhevcvideodec", "va": "vah265dec", "legacy": "vaapih265dec"},
+    {"id": "avc-high10", "name": "AVC High 10", "target": "BP/MP/HP L5.1，4K30，10-bit，60 Mbps", "media": "avc-high10.mp4", "omx": "omxh264dec", "va": "vah264dec", "legacy": "vaapih264dec"},
+    {"id": "vp9-p2", "name": "VP9 P2（OMX 全尺寸 AFBC）", "target": "P2，4K60，10-bit，50 Mbps", "media": "vp9-p2-default.ivf", "omx": "omxvp9videodec", "va": "vavp9dec", "legacy": "vaapivp9dec", "afbc": true},
+    {"id": "vp8", "name": "VP8 v0", "target": "1080p60，40 Mbps", "media": "vp8.ivf", "omx": "omxvp8videodec", "va": "vavp8dec", "legacy": "vaapivp8dec", "native_layout": true},
+    {"id": "avs-avsplus", "name": "AVS/AVS+", "target": "JiZhun，1080p60，30 Mbps", "omx": "omxavsvideodec", "va_blocked": "libva 无 AVS profile", "blocked": "缺合规 AVS+ 目标片源"},
+    {"id": "mpeg1-stress", "name": "MPEG‑1 压力流", "target": "MP/HL（照图），1080p60，100 Mbps", "media": "mpeg1-stress.avi", "omx": "omxmpeg1videodec", "va_blocked": "无独立 MPEG‑1 VA profile"},
+    {"id": "mpeg2-stress", "name": "MPEG‑2 Main 压力流", "target": "MP/HL，1080p60，100 Mbps", "media": "mpeg2-stress.mp4", "omx": "omxmpeg2videodec", "va": "vampeg2dec"},
+    {"id": "mpeg4-stress", "name": "MPEG‑4 Simple 压力流", "target": "SP/ASP L5，1080p60，100 Mbps", "media": "mpeg4-stress.mp4", "omx": "omxmpeg4videodec", "va": "vaapimpeg4dec"},
+    {"id": "xvid-stress", "name": "XVID 专用元素（压力流）", "target": "1080p60，100 Mbps", "media": "xvid-generic-asp.avi", "omx": "omxxvidvideodec", "va": "vaapimpeg4dec", "va_blocked": "同片通用 ASP 见对照行"},
+    {"id": "h263", "name": "H.263 Baseline", "target": "BP，1080p60，100 Mbps", "omx": "omxh263videodec", "va": "vaapih263dec", "blocked": "Baseline 短头的标准尺寸表无 1920×1080"},
+    {"id": "mjpeg", "name": "MJPEG Baseline", "target": "1080p60，60 Mbps", "media": "mjpeg.avi", "omx": "omxmjpegvideodec", "va": "vajpegdec", "legacy": "vaapijpegdec", "native_layout": true},
+    {"id": "wmv9-vc1", "name": "WMV9/VC‑1", "target": "截图标为不支持", "omx": "omxwmv3videodec", "va": "vaapivc1dec", "blocked": "无目标片源，保留注册检查"},
+    {"id": "vp6", "name": "VP6", "target": "截图标为不支持", "omx": "omxvp6videodec", "blocked": "无目标片源，保留注册检查"},
+    {"id": "sorenson-spark", "name": "Sorenson Spark", "target": "截图标为不支持", "omx": "omxflv1videodec", "blocked": "无目标片源，保留注册检查"},
+    {"id": "avs2", "name": "AVS2", "target": "截图标为不支持", "omx": "omxavs2videodec", "blocked": "无目标片源，保留注册检查"},
+    {"id": "hevc-main10-ip", "name": "HEVC Main10 I/P，UHD60", "media": "hevc-main10-ip.mp4", "omx": "omxhevcvideodec", "va": "vah265dec", "legacy": "vaapih265dec"},
+    {"id": "vp9-p2-default", "name": "VP9 P2（OMX 默认缩放）", "media": "vp9-p2-default.ivf", "omx": "omxvp9videodec", "va": "vavp9dec", "omx_visible": [1920, 1080]},
+    {"id": "avc-high-1080p60", "name": "AVC High，1080p60", "media": "avc-high-1080p60.mp4", "omx": "omxh264dec", "va": "vah264dec", "legacy": "vaapih264dec", "native_layout": true},
+    {"id": "avc-main-1080p30", "name": "AVC Main，1080p30", "media": "avc-main-1080p30.mp4", "omx": "omxh264dec", "va": "vah264dec", "legacy": "vaapih264dec", "native_layout": true},
+    {"id": "avc-baseline-720p30", "name": "AVC Constrained Baseline，720p30", "media": "avc-baseline-720p30.mp4", "omx": "omxh264dec", "va": "vah264dec", "legacy": "vaapih264dec", "native_layout": true},
+    {"id": "avc-high-1080p30-slices4", "name": "AVC High，1080p30 四片", "media": "avc-high-1080p30-slices4.mp4", "omx": "omxh264dec", "va": "vah264dec", "legacy": "vaapih264dec", "native_layout": true},
+    {"id": "mpeg2-main-hl-1080p30-control", "name": "MPEG‑2 Main，1080p30", "media": "mpeg2-main-hl-1080p30-control.mp4", "omx": "omxmpeg2videodec", "va": "vampeg2dec"},
+    {"id": "mpeg4-sp-l5-576p25-control", "name": "MPEG‑4 Simple，576p25", "media": "mpeg4-sp-l5-576p25-control.mp4", "omx": "omxmpeg4videodec", "va": "vaapimpeg4dec"},
+    {"id": "xvid-asp-l5-576p25-control", "name": "XVID 576p25 专用元素", "media": "xvid-asp-l5-576p25-control.avi", "omx": "omxxvidvideodec", "va": "vaapimpeg4dec", "va_blocked": "同片通用 ASP 见对照行"},
+    {"id": "xvid-generic-asp-576p25", "name": "通用 ASP，576p25 B 帧", "media": "xvid-asp-l5-576p25-control.avi", "omx": "omxmpeg4videodec", "va": "vaapimpeg4dec"},
+    {"id": "xvid-generic-asp", "name": "通用 ASP，1080p60 压力流", "media": "xvid-generic-asp.avi", "omx": "omxmpeg4videodec", "va": "vaapimpeg4dec"},
+    {"id": "h263-baseline-cif-control", "name": "H.263 Baseline，CIF", "media": "h263-baseline-cif-control.avi", "omx": "omxh263videodec", "va": "vaapih263dec"},
+    {"id": "h263-4cif-60", "name": "H.263 Baseline，4CIF60", "media": "h263-4cif-60.avi", "omx": "omxh263videodec", "va": "vaapih263dec"},
+    {"id": "h263-16cif-30", "name": "H.263 Baseline，16CIF30", "media": "h263-16cif-30.avi", "omx": "omxh263videodec", "va": "vaapih263dec"},
+    {"id": "avs1-jizhun-1080p30-control", "name": "AVS1 JiZhun，1080p30", "media": "avs1-jizhun-1080p30-control.avs", "omx": "omxavsvideodec", "va_blocked": "libva 无 AVS profile"}
+  ]
+}

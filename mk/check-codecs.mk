@@ -51,6 +51,7 @@ host-ffmpeg-check:
 		exit 1; }
 rust-check-codecs: host-ffmpeg-check rust-check-h264 rust-check-hevc rust-check-mpeg-jpeg \
 	rust-check-mpeg4 rust-check-vpx rust-check-h263
+	$(PYTHON) -B tests/test_a733_timing.py
 rust-test-binaries: $(rc_lib) $(rc_captures) $(rc_sinks) \
 	$(RUST_CHECK_DIR)/test_hevc $(RUST_CHECK_DIR)/test_h263
 
