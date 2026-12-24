@@ -53,7 +53,8 @@ int cc_stream_submit(struct cc_decoder *d, const uint8_t *au, size_t len,
 /* The I/P packer has validated an independent Main10 IDR_N_LP with no VA refs. */
 int cc_stream_submit_hevc_idr(struct cc_decoder *d, const uint8_t *au, size_t len,
                               int64_t token, struct cc_backing *target);
-/* The caller already validated a complete UHD Main10 length4 single P. */
+/* The caller already validated a complete UHD length4 Main8 or Main10 P AU
+ * with a single last slice. Both spans are borrowed through this call. */
 int cc_stream_submit_hevc_length4_p(struct cc_decoder *d, const uint8_t *prefix, size_t prefix_len,
                                    const uint8_t *data, size_t len, int64_t token,
                                    struct cc_backing *target);

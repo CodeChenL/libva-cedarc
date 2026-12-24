@@ -62,7 +62,34 @@ def mpeg_fcodes(buf):
     ]
 
 
+def repeat_simple_sequence(buf):
+    """Replay only the bytes consumed before pictures, up to the final slice."""
+    sequence = b""
+    parts = []
+    start = 0
+    for code in re.finditer(b"\x00\x00\x01([\xb3\x00])", buf):
+        if code[1] == b"\xb3":
+            pos = code.start()
+            sequence = buf[pos:pos + 150]
+            assert sequence[140:144] == b"\x00\x00\x01\xb5" and sequence[144] >> 4 == 1
+            assert buf[pos + 150:pos + 154] == b"\x00\x00\x01\xb8"
+        else:
+            kind = (buf[code.end() + 1] >> 3) & 7
+            assert sequence and kind in (1, 2)
+            if kind == 2:
+                parts.extend((buf[start:code.start()], sequence))
+                start = code.start()
+    assert start, "expected a Simple P picture"
+    return b"".join(parts) + buf[start:]
+
+
 def main():
+    if sys.argv[1] == "repeat-simple":
+        source = pathlib.Path(sys.argv[2]).read_bytes()
+        repeated = repeat_simple_sequence(source)
+        assert mpeg_slices(source) == mpeg_slices(repeated)
+        sys.stdout.buffer.write(repeated)
+        return
     if sys.argv[1] == "display-positions":
         order = [p for g in mpeg_gops(pathlib.Path(sys.argv[2]).read_bytes()) for p in g]
         for i, (kind, tr) in enumerate(order, 1):

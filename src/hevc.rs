@@ -1,6 +1,7 @@
 //! H.265 syntax/VA translation, independent std-only implementation.
 //! No decode, file access, or hardware fallback: opaque EBSP VCL NALs are
-//! copied after validating their RBSP header boundary against VA parameters.
+//! validated against VA parameters before publication, with a borrowed
+//! single-P VCL span for synchronous length4 submission.
 
 use crate::au_output::{AnnexB, START};
 use std::os::raw::{c_int, c_void};
@@ -12,6 +13,16 @@ unsafe extern "C" {
 const AU_LIMIT: usize = 64 * 1024 * 1024;
 const PS_BYTES: usize = 2304;
 const MAX_REFS: usize = 15;
+const UHD: (u16, u16) = (3840, 2160);
+#[cfg(feature = "va-abi")]
+const MAIN10_REORDER_DPB_MINUS1: u8 = 4;
+const MAIN10_REORDER_DEPTH: u8 = 2;
+
+pub(crate) fn main10_reordered_poc_valid(poc: i32, log2_poc_minus4: u8) -> bool {
+    // The IDR epoch starts at zero. Keeping every POC in this half-range
+    // makes the full POC equal to the validated VCL LSB without wrap.
+    log2_poc_minus4 <= 12 && (0..(1 << (log2_poc_minus4 + 3))).contains(&poc)
+}
 
 struct Ref {
     picture_id: u32,
@@ -24,6 +35,7 @@ impl Ref {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Iq {
     m4: [[u8; 16]; 6],
     m8: [[u8; 64]; 6],
@@ -104,6 +116,41 @@ impl Pic {
     }
 }
 
+fn pack_geometry(p: &Pic, depth: u32) -> Result<Geometry, i32> {
+    let g = check_picture(p, depth)?;
+    if p.flag(4) != 0 && (p.iq.dc16.contains(&0) || p.iq.dc32.contains(&0)) {
+        return Err(-22);
+    }
+    Ok(g)
+}
+
+// The slice must refer to immutable bytes borrowed for 'a.
+unsafe fn validate_slice_span<'a>(
+    p: &Pic,
+    g: &Geometry,
+    s: &Slice,
+    size: usize,
+    first: bool,
+    last: bool,
+    reorder: bool,
+) -> Result<(&'a [u8], SliceHeader), i32> {
+    if size > AU_LIMIT - START.len() || s.size > AU_LIMIT - size - START.len() {
+        return Err(-7);
+    }
+    if s.flag(0) != u32::from(last)
+        || s.data.is_null()
+        || s.size < 4
+        || s.size != s.data_size as usize
+        || s.byte_offset < 3
+        || s.byte_offset as usize >= s.size
+    {
+        return Err(-22);
+    }
+    let data = unsafe { std::slice::from_raw_parts(s.data, s.size) };
+    let h = check_slice(p, g, s, data, first, reorder)?;
+    Ok((data, h))
+}
+
 // `slice_at` must return immutable spans valid and borrowed for 'a.
 unsafe fn pack<'a>(
     p: &'a Pic,
@@ -114,10 +161,7 @@ unsafe fn pack<'a>(
     prefix_only: bool,
     slice_at: impl Fn(usize) -> Slice,
 ) -> Result<AnnexB<'a>, i32> {
-    let g = check_picture(p, depth)?;
-    if p.flag(4) != 0 && (p.iq.dc16.contains(&0) || p.iq.dc32.contains(&0)) {
-        return Err(-22);
-    }
+    let g = pack_geometry(p, depth)?;
     if count == 0 || count > g.ctbs {
         return Err(-22);
     }
@@ -128,22 +172,8 @@ unsafe fn pack<'a>(
     nals.try_reserve_exact(count).map_err(|_| -12)?;
     for i in 0..count {
         let s = slice_at(i);
-        if size > AU_LIMIT - START.len() || s.size > AU_LIMIT - size - START.len() {
-            return Err(-7);
-        }
-        if s.flag(0) != (i + 1 == count) as u32 {
-            return Err(-22);
-        }
-        if s.data.is_null()
-            || s.size < 4
-            || s.size != s.data_size as usize
-            || s.byte_offset < 3
-            || s.byte_offset as usize >= s.size
-        {
-            return Err(-22);
-        }
-        let data = unsafe { std::slice::from_raw_parts(s.data, s.size) };
-        let h = check_slice(p, &g, &s, data, i == 0, reorder)?;
+        let (data, h) =
+            unsafe { validate_slice_span(p, &g, &s, size, i == 0, i + 1 == count, reorder)? };
         let address = h.address;
         if let Some(first) = &first {
             if h.address <= prev_addr
@@ -167,8 +197,29 @@ unsafe fn pack<'a>(
     if prefix_only && first.ty != 1 {
         return Err(-95);
     }
-    let headers = parameter_sets(p, if depth == 2 { 2 } else { 1 }, first.pps_id, reorder, length4)?;
+    // The reordered Main10 stream accepts an independent IDR_N_LP and
+    // ordinary trailing P/B pictures. The inter RPS and both active lists
+    // have already been checked against the original VCL.
+    if reorder && depth == 2 && !reordered_slice_supported(p, &first) {
+        return Err(-95);
+    }
+    let inputs = ParameterSetInputs::from_picture(p, first.pps_id);
+    let reorder_depth = match (reorder, depth) {
+        (true, 2) => MAIN10_REORDER_DEPTH,
+        (true, _) => p.dpb,
+        _ => 0,
+    };
+    let headers = parameter_sets(&inputs, if depth == 2 { 2 } else { 1 }, reorder_depth, length4)?;
     AnnexB::new(headers, nals, AU_LIMIT, -7)
+}
+
+fn reordered_slice_supported(p: &Pic, first: &SliceHeader) -> bool {
+    match (first.nal_type, first.ty) {
+        (20, 2) if p.refs.iter().all(|r| Ref::flagged_invalid(r.flags)) => true,
+        (0 | 1, 1) => true,
+        (0 | 1, 0) => p.flag(18) == 0,
+        _ => false,
+    }
 }
 
 struct Writer {
@@ -229,19 +280,19 @@ fn put_header(dest: &mut Vec<u8>, nal_type: u32, mut w: Writer, length4: bool) {
         dest[prefix..prefix + START.len()].copy_from_slice(&len.to_be_bytes());
     }
 }
-fn profile_tier_level(w: &mut Writer, idc: u32, uhd_main10_ip: bool) {
-    w.put(u32::from(uhd_main10_ip), 3);
+fn profile_tier_level(w: &mut Writer, idc: u32, uhd_main10: bool) {
+    w.put(u32::from(uhd_main10), 3);
     w.put(idc, 5);
     w.put(1 << (31 - idc), 32);
     w.put(0xb, 4);
     w.put(0, 32);
     w.put(0, 12);
-    w.put(if uhd_main10_ip { 156 } else { 153 }, 8);
+    w.put(if uhd_main10 { 156 } else { 153 }, 8);
 }
-fn ordering(w: &mut Writer, p: &Pic, reorder: bool) {
+fn ordering(w: &mut Writer, dpb: u8, reorder_depth: u8) {
     w.put(0, 1);
-    w.ue(p.dpb as u32);
-    w.ue(if reorder { p.dpb as u32 } else { 0 });
+    w.ue(dpb as u32);
+    w.ue(reorder_depth as u32);
     w.ue(0);
 }
 fn scaling_matrix(w: &mut Writer, raster: &[u8], n: usize, dc: i32) {
@@ -280,9 +331,84 @@ fn scaling_lists(w: &mut Writer, iq: &Iq) {
         scaling_matrix(w, m, 8, iq.dc32[i] as i32);
     }
 }
-fn parameter_sets(p: &Pic, idc: u32, pps_id: u32, reorder: bool, length4: bool) -> Result<Vec<u8>, i32> {
-    // Private UHD I/P validation envelope; VA does not pass source PTL/VUI/HRD.
-    let uhd_main10_ip = !reorder && idc == 2 && (p.width, p.height) == (3840, 2160);
+#[derive(PartialEq, Eq)]
+struct ParameterSetInputs {
+    width: u16,
+    height: u16,
+    pps_id: u32,
+    flags: u32,
+    hdr: u32,
+    dpb: u8,
+    depth_luma: u8,
+    depth_chroma: u8,
+    log2_poc: u8,
+    min_cb: u8,
+    diff_cb: u8,
+    min_tb: u8,
+    diff_tb: u8,
+    max_inter: u8,
+    max_intra: u8,
+    nrps: u8,
+    extra: u8,
+    l0: u8,
+    l1: u8,
+    init_qp: i8,
+    diff_qp: u8,
+    cb_qp: i8,
+    cr_qp: i8,
+    beta: i8,
+    tc: i8,
+    merge: u8,
+    iq: Option<Iq>,
+}
+
+impl ParameterSetInputs {
+    fn from_picture(p: &Pic, pps_id: u32) -> Self {
+        Self {
+            width: p.width,
+            height: p.height,
+            pps_id,
+            // Pic's normalized bit positions consumed by parameter_sets.
+            // Scaling lists use iq.is_some() instead of the scaling flag.
+            flags: p.flags & ((0x3f << 5) | (1 << 13) | (3 << 15)),
+            hdr: p.hdr & (1 | (7 << 2) | (0xf << 6)),
+            dpb: p.dpb,
+            depth_luma: p.depth_luma,
+            depth_chroma: p.depth_chroma,
+            log2_poc: p.log2_poc,
+            min_cb: p.min_cb,
+            diff_cb: p.diff_cb,
+            min_tb: p.min_tb,
+            diff_tb: p.diff_tb,
+            max_inter: p.max_inter,
+            max_intra: p.max_intra,
+            nrps: p.nrps,
+            extra: p.extra,
+            l0: p.l0,
+            l1: p.l1,
+            init_qp: p.init_qp,
+            diff_qp: if p.flag(10) != 0 { p.diff_qp } else { 0 },
+            cb_qp: p.cb_qp,
+            cr_qp: p.cr_qp,
+            beta: if p.hdr(9) == 0 { p.beta } else { 0 },
+            tc: if p.hdr(9) == 0 { p.tc } else { 0 },
+            merge: p.merge,
+            iq: (p.flag(4) != 0).then(|| p.iq),
+        }
+    }
+
+    fn flag(&self, shift: u32) -> u32 {
+        (self.flags >> shift) & 1
+    }
+
+    fn hdr(&self, shift: u32) -> u32 {
+        (self.hdr >> shift) & 1
+    }
+}
+
+fn parameter_sets(p: &ParameterSetInputs, idc: u32, reorder_depth: u8, length4: bool) -> Result<Vec<u8>, i32> {
+    // Use the validated UHD Main10 PTL for both low-delay and reordered streams.
+    let uhd_main10 = idc == 2 && (p.width, p.height) == UHD;
     let mut dest = Vec::new();
     dest.try_reserve_exact(PS_BYTES * 3 / 2 + 256)
         .map_err(|_| -12)?;
@@ -292,8 +418,8 @@ fn parameter_sets(p: &Pic, idc: u32, pps_id: u32, reorder: bool, length4: bool) 
     v.put(0, 9);
     v.put(1, 1);
     v.put(0xffff, 16);
-    profile_tier_level(&mut v, idc, uhd_main10_ip);
-    ordering(&mut v, p, reorder);
+    profile_tier_level(&mut v, idc, uhd_main10);
+    ordering(&mut v, p.dpb, reorder_depth);
     v.put(0, 6);
     v.ue(0);
     v.put(0, 2);
@@ -301,7 +427,7 @@ fn parameter_sets(p: &Pic, idc: u32, pps_id: u32, reorder: bool, length4: bool) 
 
     let mut s = Writer::default();
     s.put(1, 8);
-    profile_tier_level(&mut s, idc, uhd_main10_ip);
+    profile_tier_level(&mut s, idc, uhd_main10);
     s.ue(0);
     s.ue(1);
     s.ue(p.width as u32);
@@ -310,17 +436,17 @@ fn parameter_sets(p: &Pic, idc: u32, pps_id: u32, reorder: bool, length4: bool) 
     s.ue(p.depth_luma as u32);
     s.ue(p.depth_chroma as u32);
     s.ue(p.log2_poc as u32);
-    ordering(&mut s, p, reorder);
+    ordering(&mut s, p.dpb, reorder_depth);
     s.ue(p.min_cb as u32);
     s.ue(p.diff_cb as u32);
     s.ue(p.min_tb as u32);
     s.ue(p.diff_tb as u32);
     s.ue(p.max_inter as u32);
     s.ue(p.max_intra as u32);
-    s.put(p.flag(4), 1);
-    if p.flag(4) != 0 {
+    s.put(u32::from(p.iq.is_some()), 1);
+    if let Some(iq) = &p.iq {
         s.put(1, 1);
-        scaling_lists(&mut s, &p.iq);
+        scaling_lists(&mut s, iq);
     }
     s.put(p.flag(6), 1);
     s.put(p.hdr(7), 1);
@@ -340,7 +466,7 @@ fn parameter_sets(p: &Pic, idc: u32, pps_id: u32, reorder: bool, length4: bool) 
     put_header(&mut dest, 33, s, length4);
 
     let mut q = Writer::default();
-    q.ue(pps_id);
+    q.ue(p.pps_id);
     q.ue(0);
     q.put(0, 1);
     q.put(p.hdr(4), 1);
@@ -701,6 +827,39 @@ struct SliceHeader {
     rps: Rps,
 }
 fn has_start_prefix(data: &[u8]) -> bool {
+    #[cfg(target_arch = "aarch64")]
+    let data = {
+        use core::arch::aarch64::{
+            vdupq_n_u8, veorq_u8, vextq_u8, vld1q_u8_x4, vminq_u8, vminvq_u8, vorrq_u8,
+        };
+
+        let chunks = data.chunks_exact(64);
+        // SAFETY: Advanced SIMD is baseline on the AArch64 Linux target.
+        // Each load reads only its complete 64-byte chunk, at any alignment.
+        unsafe {
+            let ones = vdupq_n_u8(1);
+            // Nonzero predecessors rule out a match before the slice starts.
+            let mut prev = ones;
+            let mask = |prev, curr| {
+                let before = vorrq_u8(vextq_u8::<15>(prev, curr), vextq_u8::<14>(prev, curr));
+                vorrq_u8(before, veorq_u8(curr, ones))
+            };
+            for chunk in chunks.clone() {
+                let vectors = vld1q_u8_x4(chunk.as_ptr());
+                // A lane is zero exactly when the current byte ends 00 00 01.
+                let first = vminq_u8(mask(prev, vectors.0), mask(vectors.0, vectors.1));
+                let last = vminq_u8(mask(vectors.1, vectors.2), mask(vectors.2, vectors.3));
+                if vminvq_u8(vminq_u8(first, last)) == 0 {
+                    return true;
+                }
+                prev = vectors.3;
+            }
+        }
+        // Keep two predecessors for candidates ending in the scalar tail.
+        let processed = data.len() - chunks.remainder().len();
+        &data[processed.saturating_sub(2)..]
+    };
+
     let mut next = 2;
     while next < data.len() {
         let tail = &data[next..];
@@ -722,6 +881,13 @@ fn has_start_prefix(data: &[u8]) -> bool {
 #[cfg(test)]
 #[test]
 fn start_prefix_scan_matches_windows() {
+    let check = |data: &[u8]| {
+        assert_eq!(
+            has_start_prefix(data),
+            data.windows(3).any(|w| w == [0, 0, 1]),
+            "{data:02x?}"
+        );
+    };
     let mut bytes = [0; 7];
     for len in 0..=bytes.len() {
         for mut code in 0..3_usize.pow(len as u32) {
@@ -729,8 +895,29 @@ fn start_prefix_scan_matches_windows() {
                 *byte = [0, 1, 3][code % 3];
                 code /= 3;
             }
-            let data = &bytes[..len];
-            assert_eq!(has_start_prefix(data), data.windows(3).any(|w| w == [0, 0, 1]));
+            check(&bytes[..len]);
+        }
+    }
+
+    let mut storage = [0; 197];
+    for offset in [0, 1, 3] {
+        for len in 15..=194 {
+            let data = &mut storage[offset..offset + len];
+            data.fill(0);
+            data[0] = 1;
+            check(data);
+            data[0] = 0;
+            data[1] = 1;
+            check(data);
+
+            // Isolate each possible hit, including at vector and tail joins.
+            data.fill(1);
+            check(data);
+            for start in 0..=len - 3 {
+                data[start..start + 2].fill(0);
+                check(data);
+                data[start..start + 2].fill(1);
+            }
         }
     }
 }
@@ -761,8 +948,12 @@ fn check_slice(
     if r.get(1) != first as u32 {
         return Err(-22);
     }
-    if idr {
-        r.get(1);
+    let main10_reordered = reorder && p.depth_luma == 2;
+    if main10_reordered && !main10_reordered_poc_valid(p.current.poc, p.log2_poc) {
+        return Err(-95);
+    }
+    if idr && r.get(1) != 0 && main10_reordered {
+        return Err(-95);
     }
     let pps_id = r.ue(63);
     let address = if first {
@@ -888,22 +1079,21 @@ fn check_slice(
 
 #[cfg(feature = "va-abi")]
 mod va {
-    use super::{pack, Iq, Pic, Ref, Slice, MAX_REFS};
+    use super::{pack, Iq, Pic, Ref, Slice, MAIN10_REORDER_DPB_MINUS1, MAX_REFS, UHD};
+    #[cfg(feature = "driver")]
+    use super::{
+        pack_geometry, parameter_sets, reordered_slice_supported, validate_slice_span,
+        ParameterSetInputs, AU_LIMIT, MAIN10_REORDER_DEPTH, START,
+    };
     use crate::va_abi::{
+        cc_hevc_slice as VaSlice,
         _VAPictureParameterBufferHEVC__bindgen_ty_1__bindgen_ty_1 as PicBits,
         _VAPictureParameterBufferHEVC__bindgen_ty_2__bindgen_ty_1 as HdrBits,
         _VASliceParameterBufferHEVC__bindgen_ty_1__bindgen_ty_1 as SliceBits,
         VAIQMatrixBufferHEVC, VAPictureHEVC, VAPictureParameterBufferHEVC, VAProfile,
-        VAProfileHEVCMain as MAIN, VAProfileHEVCMain10 as MAIN10, VASliceParameterBufferHEVC,
+        VAProfileHEVCMain as MAIN, VAProfileHEVCMain10 as MAIN10,
     };
     use core::ptr::{addr_of, null_mut};
-
-    #[repr(C)]
-    pub struct VaSlice {
-        param: VASliceParameterBufferHEVC,
-        data: *const u8,
-        size: usize,
-    }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Mode {
@@ -911,6 +1101,30 @@ mod va {
         Reordered,
         Length4,
         Prefix,
+    }
+
+    /// Identify the Main10 UHD length4 subset from the VA picture parameters,
+    /// including on the first IDR. The full slice is checked during packing.
+    ///
+    /// # Safety
+    /// A nonnull `pic` must point to initialized VA picture fields.
+    pub(crate) unsafe fn hevc_main10_reorder_candidate(
+        profile: VAProfile,
+        pic: *const VAPictureParameterBufferHEVC,
+        count: usize,
+    ) -> bool {
+        if profile != MAIN10 || pic.is_null() || count != 1 {
+            return false;
+        }
+        unsafe {
+            let bits = addr_of!((*pic).pic_fields.bits);
+            ((*pic).pic_width_in_luma_samples, (*pic).pic_height_in_luma_samples) == UHD
+                && (*pic).bit_depth_luma_minus8 == 2
+                && (*pic).bit_depth_chroma_minus8 == 2
+                && (*pic).sps_max_dec_pic_buffering_minus1 == MAIN10_REORDER_DPB_MINUS1
+                && PicBits::entropy_coding_sync_enabled_flag_raw(bits) != 0
+                && PicBits::NoPicReorderingFlag_raw(bits) == 0
+        }
     }
 
     unsafe fn project_ref(p: *const VAPictureHEVC) -> Ref {
@@ -956,7 +1170,8 @@ mod va {
                 | PicBits::tiles_enabled_flag_raw(f) << 14
                 | PicBits::entropy_coding_sync_enabled_flag_raw(f) << 15
                 | PicBits::pps_loop_filter_across_slices_enabled_flag_raw(f) << 16
-                | PicBits::loop_filter_across_tiles_enabled_flag_raw(f) << 17;
+                | PicBits::loop_filter_across_tiles_enabled_flag_raw(f) << 17
+                | PicBits::NoBiPredFlag_raw(f) << 18;
             let hdr = HdrBits::lists_modification_present_flag_raw(h)
                 | HdrBits::long_term_ref_pics_present_flag_raw(h) << 1
                 | HdrBits::sps_temporal_mvp_enabled_flag_raw(h) << 2
@@ -1082,6 +1297,129 @@ mod va {
         }
     }
 
+    #[cfg(feature = "driver")]
+    #[derive(Default)]
+    pub(crate) struct Main8PsCache {
+        // The last four bytes are scratch for the current VCL length.
+        entry: Option<(ParameterSetInputs, Vec<u8>)>,
+    }
+
+    #[cfg(feature = "driver")]
+    impl Main8PsCache {
+        /// Validate one UHD Main8 length4 P AU and submit its borrowed spans.
+        /// The callback receives whether the parameter sets were reused.
+        ///
+        /// # Safety
+        /// The VA records and immutable VCL span must remain valid through `queue`.
+        pub(crate) unsafe fn submit(
+            &mut self,
+            pic: *const VAPictureParameterBufferHEVC,
+            iq: *const VAIQMatrixBufferHEVC,
+            slice: *const VaSlice,
+            queue: impl FnOnce(&[u8], &[u8], bool) -> Result<(), i32>,
+        ) -> Result<(), i32> {
+            if pic.is_null() || slice.is_null() {
+                return Err(-22);
+            }
+            let p = unsafe { project_picture(pic, iq) };
+            if (p.width, p.height) != UHD {
+                return Err(-95);
+            }
+            let g = pack_geometry(&p, 0)?;
+            let s = unsafe { project_slice(slice, &p) };
+            let (vcl, h) = unsafe { validate_slice_span(&p, &g, &s, 0, true, true, false)? };
+            if h.ty != 1 {
+                return Err(-95);
+            }
+            let key = ParameterSetInputs::from_picture(&p, h.pps_id);
+            let queue_prefix = |prefix: &mut [u8], hit| {
+                if prefix.len() > AU_LIMIT - vcl.len() {
+                    return Err(-7);
+                }
+                let length = prefix.len() - START.len();
+                prefix[length..].copy_from_slice(&(vcl.len() as u32).to_be_bytes());
+                queue(prefix, vcl, hit)
+            };
+            if let Some((_, prefix)) = self.entry.as_mut().filter(|(stored, _)| *stored == key) {
+                return queue_prefix(prefix, true);
+            }
+
+            let mut prefix = parameter_sets(&key, 1, 0, true)?;
+            prefix.try_reserve(START.len()).map_err(|_| -12)?;
+            prefix.extend_from_slice(&[0; START.len()]);
+            queue_prefix(&mut prefix, false)?;
+            self.entry = Some((key, prefix));
+            Ok(())
+        }
+    }
+
+    #[cfg(feature = "driver")]
+    #[derive(Default)]
+    pub(crate) struct Main10ReorderedPsCache {
+        // The last four bytes are scratch for the current VCL length.
+        entry: Option<(ParameterSetInputs, Vec<u8>)>,
+        hits: u64,
+        misses: u64,
+    }
+
+    #[cfg(feature = "driver")]
+    impl Main10ReorderedPsCache {
+        /// Validate one A1 reordered Main10 AU and submit its parameter sets
+        /// followed by the borrowed VCL span.
+        ///
+        /// # Safety
+        /// The VA records and immutable VCL span must remain valid through
+        /// `queue`.
+        pub(crate) unsafe fn submit(
+            &mut self,
+            pic: *const VAPictureParameterBufferHEVC,
+            iq: *const VAIQMatrixBufferHEVC,
+            slice: *const VaSlice,
+            queue: impl FnOnce(&[u8], &[u8], bool) -> Result<(), i32>,
+        ) -> Result<(), i32> {
+            if pic.is_null() || slice.is_null() {
+                return Err(-22);
+            }
+            let p = unsafe { project_picture(pic, iq) };
+            let g = pack_geometry(&p, 2)?;
+            let s = unsafe { project_slice(slice, &p) };
+            let (vcl, h) = unsafe { validate_slice_span(&p, &g, &s, 0, true, true, true)? };
+            if !reordered_slice_supported(&p, &h) {
+                return Err(-95);
+            }
+            let key = ParameterSetInputs::from_picture(&p, h.pps_id);
+            if let Some((_, prefix)) = self.entry.as_mut().filter(|(stored, _)| *stored == key) {
+                if prefix.len() > AU_LIMIT - vcl.len() {
+                    return Err(-7);
+                }
+                let length = prefix.len() - START.len();
+                prefix[length..].copy_from_slice(&(vcl.len() as u32).to_be_bytes());
+                let result = queue(prefix, vcl, true);
+                if result.is_ok() {
+                    self.hits += 1;
+                }
+                return result;
+            }
+
+            let mut prefix = parameter_sets(&key, 2, MAIN10_REORDER_DEPTH, true)?;
+            prefix.try_reserve(START.len()).map_err(|_| -12)?;
+            prefix.extend_from_slice(&[0; START.len()]);
+            if prefix.len() > AU_LIMIT - vcl.len() {
+                return Err(-7);
+            }
+            let length = prefix.len() - START.len();
+            prefix[length..].copy_from_slice(&(vcl.len() as u32).to_be_bytes());
+            queue(&prefix, vcl, false)?;
+            self.entry = Some((key, prefix));
+            self.misses += 1;
+            Ok(())
+        }
+
+        pub(crate) fn stats(&self) -> (u64, u64) {
+            (self.hits, self.misses)
+        }
+    }
+
     unsafe fn dispatch(
         profile: VAProfile,
         pic: *const VAPictureParameterBufferHEVC,
@@ -1107,17 +1445,19 @@ mod va {
             MAIN10 => 2,
             _ => return -95,
         };
-        let reorder = mode == Mode::Reordered;
-        if reorder && (depth != 0 || count != 1) {
+        if mode == Mode::Reordered && (depth != 0 || count != 1) {
             return -95;
         }
+        let reorder = mode == Mode::Reordered
+            || (mode == Mode::Length4
+                && unsafe { hevc_main10_reorder_candidate(profile, pic, count) });
         let prefix_only = mode == Mode::Prefix;
         let length4 = mode == Mode::Length4 || prefix_only;
         unsafe {
             let p = project_picture(pic, iq);
             if length4
-                && ((p.width, p.height) != (3840, 2160)
-                    || (depth == 0 && (mode != Mode::Length4 || count != 1)))
+                && ((p.width, p.height) != UHD
+                    || (depth == 0 && count != 1))
             {
                 return -95;
             }
@@ -1191,3 +1531,8 @@ mod va {
         unsafe { dispatch(profile, pic, iq, slice, 1, out, size, Mode::Prefix) }
     }
 }
+
+#[cfg(all(feature = "va-abi", feature = "driver"))]
+pub(crate) use va::{
+    hevc_main10_reorder_candidate, Main10ReorderedPsCache, Main8PsCache,
+};

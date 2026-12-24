@@ -200,12 +200,9 @@ unsafe fn queue_au(
     prefix_len: usize,
     data: *const u8,
     len: usize,
-    hevc_boundary: bool,
+    suffix: &[u8],
     token: i64,
 ) -> c_int {
-    // HEVC frame SBM needs the next NAL boundary even for a complete AU.
-    const AUD: [u8; 7] = [0, 0, 0, 1, 0x46, 1, 0x50];
-    let aud = if hevc_boundary { &AUD[..] } else { &[] };
     let mut calls = calls;
     cc_rust_queue_au(
         addr_of_mut!(calls).cast(),
@@ -213,8 +210,8 @@ unsafe fn queue_au(
         prefix_len,
         data,
         len,
-        aud.as_ptr(),
-        aud.len(),
+        suffix.as_ptr(),
+        suffix.len(),
         token,
         sbm_request,
         sbm_submit,
@@ -353,7 +350,7 @@ pub unsafe extern "C" fn cc_decode(
         request: RequestVideoStreamBuffer,
         submit: SubmitVideoStreamData,
     };
-    if queue_au(calls, null(), 0, au, size, false, token) == 0 {
+    if queue_au(calls, null(), 0, au, size, &[], token) == 0 {
         let (mut eos, mut idle) = (0, 0);
         for _ in 0..DECODE_STEPS {
             let r = DecodeVideoStream(decoder, eos, 0, 0, 0);

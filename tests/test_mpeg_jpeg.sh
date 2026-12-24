@@ -54,6 +54,12 @@ check jpeg "$tmp/jpeg-restart.jpg" jpg
 ff -f lavfi -i testsrc2=size=160x112:rate=25 -frames:v 12 \
     -c:v mpeg2video -profile:v simple -g 5 -bf 0 -f mpeg2video "$tmp/simple.m2v"
 check simple "$tmp/simple.m2v" m2v
+python3 "$root/tests/test_mpeg_jpeg_payload.py" repeat-simple "$tmp/converted.m2v" > "$tmp/repeat.m2v"
+ff -threads 1 -err_detect explode -i "$tmp/repeat.m2v" -map 0:v:0 -fps_mode passthrough \
+    -f framemd5 "$tmp/repeat.md5"
+sed -n 's/^[^#].*, //p' "$tmp/repeat.md5" > "$tmp/repeat.hash"
+cmp "$tmp/source.hash" "$tmp/repeat.hash"
+echo 'MPEG-2 Simple: repeated sequence headers preserve all 12 pictures'
 matrix=$(python3 -c 'print(",".join(str(8 + i % 16) for i in range(64)))')
 ff -f lavfi -i testsrc2=size=800x592:rate=25 -frames:v 12 \
     -c:v mpeg2video -profile:v main -g 5 -bf 0 -intra_matrix "$matrix" \

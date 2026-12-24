@@ -77,11 +77,11 @@ static void compare_length4(VAProfile profile, VAPictureParameterBufferHEVC p, s
     p.bit_depth_luma_minus8 = p.bit_depth_chroma_minus8 = profile == VAProfileHEVCMain10 ? 2 : 0;
     assert(cc_hevc_au_length4(profile, &p, NULL, &s, 1, &b, &nb) == -ENOTSUP);
     assert(!b && !nb);
+    assert(cc_hevc_au_length4_p_prefix(profile, &p, NULL, &s, &b, &nb) == -ENOTSUP);
+    assert(!b && !nb);
     p.pic_width_in_luma_samples = 3840;
     p.pic_height_in_luma_samples = 2160;
     if (profile == VAProfileHEVCMain) {
-        assert(cc_hevc_au_length4_p_prefix(profile, &p, NULL, &s, &b, &nb) == -ENOTSUP);
-        assert(!b && !nb);
         struct cc_hevc_slice multi[] = {s, s};
         assert(cc_hevc_au_length4(profile, &p, NULL, multi, 2, &b, &nb) == -ENOTSUP);
     } else {
@@ -92,6 +92,20 @@ static void compare_length4(VAProfile profile, VAPictureParameterBufferHEVC p, s
     assert(cc_hevc_au_length4(profile, &p, NULL, &s, 1, &b, &nb) == 0);
     assert(na == nb && same_nals(a, b, nb) && !same_nals(a, b, nb - 1));
     assert(!memcmp(b + nb - s.size, s.data, s.size));
+    uint8_t *prefix = NULL;
+    size_t np = 0;
+    if (s.param.LongSliceFlags.fields.slice_type == 1) {
+        assert(cc_hevc_au_length4_p_prefix(profile, &p, NULL, &s, &prefix, &np) == 0);
+        assert(np + s.size == nb && !memcmp(b, prefix, np));
+        free(prefix);
+        s.param.LongSliceFlags.fields.LastSliceOfPic = 0;
+        assert(cc_hevc_au_length4_p_prefix(profile, &p, NULL, &s, &prefix, &np) == -EINVAL);
+        assert(!prefix && !np);
+        s.param.LongSliceFlags.fields.LastSliceOfPic = 1;
+    } else {
+        assert(cc_hevc_au_length4_p_prefix(profile, &p, NULL, &s, &prefix, &np) == -ENOTSUP);
+        assert(!prefix && !np);
+    }
     uint8_t saved[4];
     memcpy(saved, b, sizeof(saved));
     memset(b, 0, 4);
@@ -193,7 +207,7 @@ int main(void)
     compare_length4(VAProfileHEVCMain, p, s);
     compare_length4(VAProfileHEVCMain10, p, s);
     puts("HEVC UHD Main8/Main10 I/P: Annex B and length4 NAL bytes/order match");
-    puts("HEVC length4: non-UHD, short and bad lengths, and Main8 prefix or multi-slice rejected");
+    puts("HEVC length4 prefix: Main8/Main10 single last P matches full AU; IDR and non-UHD rejected");
     s.param.slice_data_byte_offset--;
     expect(VAProfileHEVCMain, &p, &s, -EINVAL);
     s.param.slice_data_byte_offset++;

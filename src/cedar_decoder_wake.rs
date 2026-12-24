@@ -3,7 +3,7 @@
 
 use super::*;
 use core::ffi::{c_long, c_uint};
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*};
 
 const IDLE: u32 = 0;
 const DISABLED: u32 = u32::MAX;
@@ -13,7 +13,8 @@ const OLD_DELAY: timespec = timespec {
 };
 static WORD: AtomicU32 = AtomicU32::new(IDLE);
 static GENERATION: AtomicU32 = AtomicU32::new(0);
-static CONTEXT_SEEN: AtomicBool = AtomicBool::new(false);
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+static OWNER_PRESENT: AtomicBool = AtomicBool::new(false);
 
 const _: () = {
     assert!(size_of::<AtomicU32>() == 4);
@@ -25,11 +26,35 @@ pub(super) fn disable() {
 }
 
 pub(super) fn open(eligible: bool) -> bool {
-    let owner = !CONTEXT_SEEN.swap(true, Relaxed) && eligible;
-    if !owner {
+    let active = ACTIVE.fetch_add(1, AcqRel) + 1;
+    if active != 1 || !eligible {
+        disable();
+        return false;
+    }
+    if OWNER_PRESENT.swap(true, AcqRel) {
+        disable();
+        return false;
+    }
+    WORD.store(IDLE, Release);
+    true
+}
+
+pub(super) fn release(owner: bool) {
+    if owner {
+        OWNER_PRESENT.store(false, Release);
         disable();
     }
-    owner
+    let previous = ACTIVE.fetch_sub(1, AcqRel);
+    debug_assert!(previous != 0);
+    let remaining = previous.saturating_sub(1);
+    if remaining == 0 {
+        OWNER_PRESENT.store(false, Release);
+        disable();
+    } else if remaining == 1 && OWNER_PRESENT.load(Acquire) {
+        // The context that forced global disable has gone away. Resume the
+        // sole remaining owner, which is still the eligible stream.
+        WORD.store(IDLE, Release);
+    }
 }
 
 pub(super) fn revoke() {
@@ -180,8 +205,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wake_rejects_stale_failed_and_duplicate_completions() {
+    fn wake_owns_only_one_isolated_context_and_can_be_reopened() {
         assert!(open(true));
+        assert!(!open(false));
+        assert_eq!(cc_sbm_wakeup_snapshot(), IDLE);
+        release(false);
+        assert_eq!(cc_sbm_wakeup_snapshot(), IDLE);
         let stale = arm();
         assert_ne!(stale, 0);
         assert_eq!(cc_sbm_wakeup_snapshot(), stale);
@@ -204,8 +233,11 @@ mod tests {
         let failed = arm();
         cc_sbm_wakeup_complete(failed, -1);
         assert_eq!(WORD.load(Acquire), IDLE);
-        assert!(!open(true));
-        assert_eq!(arm(), 0);
-        assert_eq!(WORD.load(Acquire), DISABLED);
+        release(true);
+        assert!(!open(false));
+        release(false);
+        assert!(open(true));
+        assert_ne!(arm(), 0);
+        release(true);
     }
 }

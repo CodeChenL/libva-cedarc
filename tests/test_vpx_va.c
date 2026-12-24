@@ -97,6 +97,22 @@ static void check_vp8(const uint8_t *data, size_t len, const uint8_t *original, 
     assert(!out.prefix_size && out.data == original && out.size == size);
     s.partition_size[1]++;
     assert(cc_vp8_frame(&pic.vp8, &s, original, size, NULL, &out) == -EINVAL);
+
+    /* Complete AU: size counts the tag, offset points at the control partition. */
+    s = slice.vp8;
+    s.slice_data_size = size;
+    s.slice_data_offset = tag_size;
+    assert(cc_vp8_frame_normalize(&pic.vp8, &s, original, size, &out) == 0);
+    assert(!out.prefix_size && out.data == original && out.size == size &&
+           out.key_frame == !frame && out.show_frame == tag.show_frame);
+    assert(cc_vp8_frame_normalize(&pic.vp8, &s, original, size - 1, &out) == -EINVAL);
+    s.slice_data_offset--;
+    assert(cc_vp8_frame_normalize(&pic.vp8, &s, original, size, &out) == -EINVAL);
+    s.slice_data_offset = tag_size;
+    s.partition_size[0]++;
+    assert(cc_vp8_frame_normalize(&pic.vp8, &s, original, size, &out) == -EINVAL);
+    assert(!out.data && !out.size && !out.prefix_size);
+
     s = slice.vp8;
     s.slice_data_offset = tag_size;
     assert(cc_vp8_frame(&pic.vp8, &s, original, size, &tag, &out) == 0);

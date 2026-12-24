@@ -1,6 +1,11 @@
 //! H.264 VA -> Annex B, progressive 8-bit 4:2:0 Baseline/Main/High.
 
 use crate::au_output::{AnnexB, START};
+use std::os::raw::{c_int, c_void};
+
+unsafe extern "C" {
+    fn memchr(buf: *const c_void, byte: c_int, len: usize) -> *mut c_void;
+}
 
 const ENOMEM: i32 = -12;
 const EINVAL: i32 = -22;
@@ -116,8 +121,9 @@ impl Writer {
             }
         }
     }
-    fn nal(mut self, au: &mut Vec<u8>, header: u8) {
+    fn nal(mut self, au: &mut Vec<u8>, header: u8, length4: bool) {
         self.put(1, 1);
+        let prefix = au.len();
         au.extend_from_slice(&[0, 0, 0, 1, header]);
         let mut zeros = 0;
         for &byte in &self.bytes[..self.n.div_ceil(8)] {
@@ -127,6 +133,11 @@ impl Writer {
             }
             au.push(byte);
             zeros = if byte == 0 { zeros + 1 } else { 0 };
+        }
+        if length4 {
+            // Same bytes after the prefix; only the 4-byte framing differs.
+            let len = (au.len() - prefix - 4) as u32;
+            au[prefix..prefix + 4].copy_from_slice(&len.to_be_bytes());
         }
     }
 }
@@ -161,6 +172,7 @@ fn parameters(
     iq: Option<&Iq>,
     scaling: bool,
     legacy: bool,
+    length4: bool,
 ) {
     let high = profile == Profile::High;
     let constrained = profile == Profile::Baseline(true);
@@ -210,7 +222,7 @@ fn parameters(
     } else {
         vui(&mut sps, dpb);
     }
-    sps.nal(au, 0x67);
+    sps.nal(au, 0x67, length4);
 
     let mut pps = Writer::new();
     pps.ue(pps_id);
@@ -239,7 +251,7 @@ fn parameters(
         }
         pps.se(p.second_chroma_qp as i32);
     }
-    pps.nal(au, 0x68);
+    pps.nal(au, 0x68, length4);
 }
 
 #[derive(Default, PartialEq)]
@@ -295,6 +307,33 @@ impl<'a> Reader<'a> {
         }
         self.zeros = if v == 0 { self.zeros + 1 } else { 0 };
         v
+    }
+    /// Consume the maximal run with no zero byte and return the number of
+    /// `byte()` calls this replaces. An emulation-prevention sequence needs
+    /// two zero bytes, so all bytes before the first zero pass through the
+    /// byte path unchanged with `zeros` staying 0. A pending run of exactly
+    /// two zeros must take the byte path first because its next byte is
+    /// checked even when it is not zero.
+    fn skip_plain(&mut self) -> usize {
+        if self.zeros == 2 || self.pos == self.b.len() {
+            return 0;
+        }
+        let tail = &self.b[self.pos..];
+        // SAFETY: tail is readable for tail.len() bytes.
+        let hit = unsafe { memchr(tail.as_ptr().cast(), 0, tail.len()) };
+        let plain = if hit.is_null() {
+            tail.len()
+        } else {
+            // SAFETY: a nonnull result points into this same tail slice.
+            unsafe { hit.cast::<u8>().offset_from(tail.as_ptr()) as usize }
+        };
+        if plain == 0 {
+            return 0;
+        }
+        self.byte = tail[plain - 1];
+        self.pos += plain;
+        self.zeros = 0;
+        plain
     }
     fn get(&mut self, width: u32) -> u32 {
         let mut value = 0;
@@ -398,6 +437,7 @@ impl<'a> Reader<'a> {
         s: &Slice,
         profile: Profile,
         legacy: bool,
+        trust_cabac_tail: bool,
         id: &mut PictureId,
         defaults: &mut [i32; 2],
     ) -> bool {
@@ -512,9 +552,20 @@ impl<'a> Reader<'a> {
                 return false;
             }
             self.terminal = true;
+            if trust_cabac_tail {
+                // A length-prefixed NAL has an explicit boundary. The CABAC
+                // entropy tail is opaque to VA parameter validation and is
+                // parsed by the hardware decoder; the header and minimum
+                // payload byte have already been validated above.
+                return !self.err;
+            }
         }
         let mut remaining = self.left as usize;
         while !self.err && self.pos < self.b.len() {
+            remaining += 8 * self.skip_plain();
+            if self.pos >= self.b.len() {
+                break;
+            }
             self.byte = self.byte();
             remaining += 8;
         }
@@ -593,6 +644,8 @@ unsafe fn make_au<'a>(
     n: usize,
     profile: Profile,
     legacy: bool,
+    length4: bool,
+    trust_cabac_tail: bool,
     slice_at: impl Fn(usize) -> Slice,
 ) -> Result<AnnexB<'a>, i32> {
     if !valid(p, profile) {
@@ -645,7 +698,16 @@ unsafe fn make_au<'a>(
         // SAFETY: the caller supplies a readable, immutable span per entry.
         let nal = nal_span(unsafe { std::slice::from_raw_parts(s.data, s.size) });
         let mut id = PictureId::default();
-        if nal.len() < 2 || !Reader::new(nal).header(p, &s, profile, legacy, &mut id, &mut defaults)
+        if nal.len() < 2
+            || !Reader::new(nal).header(
+                p,
+                &s,
+                profile,
+                legacy,
+                trust_cabac_tail,
+                &mut id,
+                &mut defaults,
+            )
         {
             return Err(EINVAL);
         }
@@ -665,13 +727,35 @@ unsafe fn make_au<'a>(
     ps.try_reserve_exact(2 * (5 + 2 * PS_BYTES))
         .map_err(|_| ENOMEM)?;
     parameters(
-        &mut ps, p, profile, lev, dpb, first.pps, defaults, iq, scaling, legacy,
+        &mut ps, p, profile, lev, dpb, first.pps, defaults, iq, scaling, legacy, length4,
     );
     AnnexB::new(ps, spans, LIMIT, EOVERFLOW)
 }
+/// Submit H.264 AUs with 4-byte length prefixes instead of Annex B start codes.
+///
+/// `LIBVA_CEDARC_H264_IP_LENGTH4=1` forces it on and `=0` forces Annex B. Unset
+/// uses length prefixes only for coded surfaces up to 1920x1088, the sizes
+/// whose pixel-exact board validation exists; larger surfaces keep Annex B.
+#[cfg(feature = "va-abi")]
+fn length4_default(width: u32, height: u32) -> bool {
+    width <= 1920 && height <= 1088
+}
+
+#[cfg(feature = "va-abi")]
+fn length4_enabled(width: u32, height: u32) -> bool {
+    static OVERRIDE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    match *OVERRIDE.get_or_init(|| {
+        std::env::var_os("LIBVA_CEDARC_H264_IP_LENGTH4")
+            .map(|value| value != "0")
+    }) {
+        Some(forced) => forced,
+        None => length4_default(width, height),
+    }
+}
+
 #[cfg(feature = "va-abi")]
 mod va {
-    use super::{make_au, Iq, Picture, Profile, Slice, EINVAL, ENOTSUP};
+    use super::{length4_enabled, make_au, Iq, Picture, Profile, Slice, EINVAL, ENOTSUP};
     use crate::va_abi::{
         _VAPictureParameterBufferH264__bindgen_ty_1__bindgen_ty_1 as SeqBits,
         _VAPictureParameterBufferH264__bindgen_ty_2__bindgen_ty_1 as PicBits,
@@ -682,6 +766,13 @@ mod va {
         VA_PICTURE_H264_TOP_FIELD,
     };
     use core::ptr::{addr_of, null_mut};
+
+    pub(super) fn coded_dimensions(width_mbs_minus1: u16, height_mbs_minus1: u16) -> (u32, u32) {
+        (
+            (u32::from(width_mbs_minus1) + 1) * 16,
+            (u32::from(height_mbs_minus1) + 1) * 16,
+        )
+    }
 
     #[repr(C)]
     pub struct VaSlice {
@@ -798,8 +889,21 @@ mod va {
                     },
                 })
             };
+            let (coded_width, coded_height) = coded_dimensions(p.width, p.height);
+            let length4 = length4_enabled(coded_width, coded_height);
+            let trust_cabac_tail = length4;
             // `make_au` validates the count before requesting any slice.
-            match make_au(&p, iq.as_ref(), n, profile, legacy, |i| project_slice(slices.add(i))) {
+            match make_au(
+                &p,
+                iq.as_ref(),
+                n,
+                profile,
+                legacy,
+                length4,
+                trust_cabac_tail,
+                |i| project_slice(slices.add(i)),
+            ) {
+                Ok(au) if length4 => au.publish_length4(out, size),
                 Ok(au) => au.publish(out, size),
                 Err(e) => e,
             }
@@ -840,5 +944,143 @@ mod va {
         size: *mut usize,
     ) -> i32 {
         unsafe { dispatch(Some(Profile::Baseline(true)), true, pic, iq, slices, n, out, size) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Reader;
+
+    fn state(r: &Reader) -> (usize, bool, usize, u32, u8) {
+        (r.left as usize, r.err, r.pos, r.zeros, r.byte)
+    }
+
+    fn walk_bytewise(r: &mut Reader) -> (usize, bool, usize, u32, u8) {
+        let mut remaining = r.left as usize;
+        while !r.err && r.pos < r.b.len() {
+            r.byte = r.byte();
+            remaining += 8;
+        }
+        (remaining, r.err, r.pos, r.zeros, r.byte)
+    }
+
+    fn walk_fast(r: &mut Reader) -> (usize, bool, usize, u32, u8) {
+        let mut remaining = r.left as usize;
+        while !r.err && r.pos < r.b.len() {
+            remaining += 8 * r.skip_plain();
+            if r.pos >= r.b.len() {
+                break;
+            }
+            r.byte = r.byte();
+            remaining += 8;
+        }
+        (remaining, r.err, r.pos, r.zeros, r.byte)
+    }
+
+    /// The zero-search skip must be indistinguishable from the byte walk: same
+    /// error flag, position, zero run, last byte and bit count, for zero runs,
+    /// emulation-prevention triples and end-of-buffer cases.
+    #[test]
+    fn plain_zero_skip_matches_the_byte_walk() {
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for case in 0..1500u32 {
+            let len = 1 + (next() % 200) as usize;
+            let mut buf = vec![0u8; len];
+            let density = 1 + (next() % 64);
+            for b in buf.iter_mut() {
+                let v = next();
+                *b = if v % density == 0 { 0 } else { ((v >> 8) as u8) | 1 };
+            }
+            if len >= 4 && case % 3 == 0 {
+                let at = (next() as usize) % (len - 3);
+                buf[at] = 0;
+                buf[at + 1] = 0;
+                buf[at + 2] = (next() % 5) as u8;
+            }
+            if case % 7 == 0 {
+                buf[len - 1] = 0;
+            }
+            if case % 11 == 0 && len >= 2 {
+                buf[len - 2] = 0;
+                buf[len - 1] = 0;
+            }
+            for start in [0usize, 1, len.min(3)] {
+                for zeros in [0u32, 1, 2] {
+                    for terminal in [false, true] {
+                        for left in [0u32, 3, 8] {
+                            let mut a = Reader::new(&buf);
+                            a.pos = start.min(len);
+                            a.zeros = zeros;
+                            a.terminal = terminal;
+                            a.left = left;
+                            let mut b = Reader::new(&buf);
+                            b.pos = a.pos;
+                            b.zeros = zeros;
+                            b.terminal = terminal;
+                            b.left = left;
+                            assert_eq!(
+                                state(&a),
+                                state(&b),
+                                "setup mismatch case={case} start={start}"
+                            );
+                            assert_eq!(
+                                walk_bytewise(&mut a),
+                                walk_fast(&mut b),
+                                "case={case} start={start} zeros={zeros} terminal={terminal} left={left} len={len}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "va-abi"))]
+mod framing_tests {
+    use super::{length4_default, va, Writer, PS_BYTES};
+
+    /// The length-prefixed framing must carry exactly the same NAL bytes as
+    /// Annex B, with only the 4-byte prefix replaced by the NAL length.
+    #[test]
+    fn length4_framing_keeps_the_nal_bytes() {
+        for header in [0x67u8, 0x68] {
+            let mut a = Vec::new();
+            let mut b = Vec::new();
+            let mut w = Writer::new();
+            w.put(header as u32, 8);
+            w.ue(0);
+            w.put(0, 8);
+            w.put(1, 1);
+            w.nal(&mut a, header, false);
+            let mut w = Writer::new();
+            w.put(header as u32, 8);
+            w.ue(0);
+            w.put(0, 8);
+            w.put(1, 1);
+            w.nal(&mut b, header, true);
+            assert_eq!(a.len(), b.len());
+            assert_eq!(&a[..4], &[0, 0, 0, 1]);
+            let len = u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
+            assert_eq!(len, b.len() - 4);
+            assert_eq!(&a[4..], &b[4..]);
+        }
+        assert!(PS_BYTES > 0);
+    }
+
+    #[test]
+    fn length4_default_uses_coded_pixel_dimensions() {
+        assert_eq!(va::coded_dimensions(119, 67), (1920, 1088));
+        assert_eq!(va::coded_dimensions(239, 134), (3840, 2160));
+        assert_eq!(va::coded_dimensions(255, 143), (4096, 2304));
+        assert!(length4_default(1920, 1088));
+        assert!(!length4_default(3840, 2160));
+        assert!(!length4_default(4096, 2304));
     }
 }

@@ -41,9 +41,9 @@ impl<'a> AnnexB<'a> {
         unsafe { self.publish_inner(out, out_size, false) }
     }
 
-    /// HEVC experiment: headers are already framed; write the VCL lengths
-    /// into the final allocation instead of first constructing Annex B.
-    #[cfg(feature = "hevc")]
+    /// Length-prefixed experiment: headers are already framed; write the VCL
+    /// lengths into the final allocation instead of first constructing Annex B.
+    #[cfg(any(feature = "hevc", feature = "h264"))]
     pub(crate) unsafe fn publish_length4(self, out: *mut *mut u8, out_size: *mut usize) -> i32 {
         if self.nals.iter().any(|nal| nal.is_empty() || nal.len() > u32::MAX as usize) {
             return -22;

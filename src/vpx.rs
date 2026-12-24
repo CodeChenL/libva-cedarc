@@ -613,6 +613,18 @@ pub unsafe extern "C" fn cc_vp8_frame(
     tag: *const Tag,
     out: *mut Frame,
 ) -> i32 {
+    vp8_frame_from_va(pic, slice, p, payload_size, tag, out, false)
+}
+
+unsafe fn vp8_frame_from_va(
+    pic: *const VAPictureParameterBufferVP8,
+    slice: *const VASliceParameterBufferVP8,
+    p: *const u8,
+    payload_size: usize,
+    tag: *const Tag,
+    out: *mut Frame,
+    normalize: bool,
+) -> i32 {
     if out.is_null() {
         return EINVAL;
     }
@@ -621,20 +633,34 @@ pub unsafe extern "C" fn cc_vp8_frame(
         return EINVAL;
     }
     match (|| {
+        let offset = addr_of!((*slice).slice_data_offset).read();
+        let size = addr_of!((*slice).slice_data_size).read();
+        // A complete AU counts bytes from the buffer start while its offset
+        // locates the control partition. A stripped span counts from offset.
+        let complete = normalize && offset != 0 && size as usize == payload_size;
         let bytes = payload(
             p,
             payload_size,
-            addr_of!((*slice).slice_data_offset).read(),
-            addr_of!((*slice).slice_data_size).read(),
+            if complete { 0 } else { offset },
+            size,
             addr_of!((*slice).slice_data_flag).read(),
         )?;
         let pic = vp8_picture(pic);
-        let slice = vp8_slice(slice);
-        let tag = if tag.is_null() {
-            None
-        } else {
-            Some(tag.read())
+        let tag = match (complete, normalize) {
+            (true, _) => {
+                if offset != if pic.key == 0 { 10 } else { 3 } {
+                    return Err(EINVAL);
+                }
+                None
+            }
+            (_, true) => Some(Tag {
+                show: 1,
+                ..Tag::default()
+            }),
+            _ if tag.is_null() => None,
+            _ => Some(tag.read()),
         };
+        let slice = vp8_slice(slice);
         let result = vp8_frame(&pic, &slice, bytes, tag)?;
         *out = result;
         Ok(())
@@ -645,7 +671,8 @@ pub unsafe extern "C" fn cc_vp8_frame(
 }
 
 /// # Safety
-/// Same as `cc_vp8_frame`; input is ordinary stripped FFmpeg VA VP8 data.
+/// Same as `cc_vp8_frame`. A complete AU retains its original frame tag.
+/// Stripped VA VP8 data receives a visible, unscaled frame tag.
 #[no_mangle]
 pub unsafe extern "C" fn cc_vp8_frame_normalize(
     pic: *const VAPictureParameterBufferVP8,
@@ -654,18 +681,7 @@ pub unsafe extern "C" fn cc_vp8_frame_normalize(
     payload_size: usize,
     out: *mut Frame,
 ) -> i32 {
-    cc_vp8_frame(
-        pic,
-        slice,
-        p,
-        payload_size,
-        &Tag {
-            show: 1,
-            hscale: 0,
-            vscale: 0,
-        },
-        out,
-    )
+    vp8_frame_from_va(pic, slice, p, payload_size, std::ptr::null(), out, true)
 }
 
 struct Bits<'a> {

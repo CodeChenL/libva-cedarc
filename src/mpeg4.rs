@@ -1,6 +1,6 @@
 //! MPEG-4 Part 2 single-reference I/P access-unit packer and its libva ABI entry.
 //! The publisher owns allocation; the C caller frees the returned buffer.
-use crate::mpeg4_geometry::HD;
+use crate::mpeg4_geometry::{HD, SD};
 use crate::va_abi::{
     _VAPictureParameterBufferMPEG4__bindgen_ty_1__bindgen_ty_1 as VolBits,
     _VAPictureParameterBufferMPEG4__bindgen_ty_2__bindgen_ty_1 as VopBits,
@@ -182,7 +182,7 @@ fn pack(
         return -EINVAL;
     }
     let (vos_profile, video_object_type) = match (profile, (p.width.into(), p.height.into())) {
-        (VA_MPEG4_SIMPLE, HD) => (0x05, 1), // Match the validated vendor input.
+        (VA_MPEG4_SIMPLE, SD | HD) => (0x05, 1), // Simple L5 signaling.
         (VA_MPEG4_SIMPLE, (1..=352, 1..=288)) => (0x03, 1), // Packer-only envelope.
         // ASP uses the same narrow version-1 VOL syntax, not general ASP or a level proof.
         (VA_MPEG4_ASP, HD) => (0xf5, 17),

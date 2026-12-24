@@ -348,11 +348,13 @@ pub extern "C" fn cc_legacy_decode_abi_ready() -> c_int {
     }) as c_int
 }
 
-// POSIX dlsym function address; the destination type always comes from the
-// target C headers (except the plugin's `void (void)` registration entry).
+// POSIX dlsym returns a data pointer. Keep the nullable function signature
+// from the target bindings or the explicitly typed private callback.
 macro_rules! resolve {
     ($handle:expr, $name:literal) => {
-        unsafe { core::mem::transmute($handle.owned_symbol($name)?.as_ptr()) }
+        unsafe {
+            core::mem::transmute::<*mut c_void, Option<_>>($handle.owned_symbol($name)?.as_ptr())
+        }
     };
 }
 
@@ -640,6 +642,37 @@ pub unsafe extern "C" fn cc_stream_codec_load(
 #[no_mangle]
 pub extern "C" fn hevc_matched_runtime_ready() -> c_int {
     load_codec(CC_CODEC_H265).is_ok() as c_int
+}
+
+#[cfg(feature = "driver")]
+pub(crate) type FbmCount = unsafe extern "C" fn(*mut c_void) -> c_int;
+
+#[cfg(feature = "driver")]
+pub(crate) fn fbm_counts(
+    codec: cc_codec_id,
+    api: *const cc_stream_codec_api,
+) -> Option<[FbmCount; 3]> {
+    let index = codec as usize;
+    let mut guard = Guard::lock().ok()?;
+    let state = guard.state();
+    state.roots.get(index)?.as_ref()?;
+    if api != LOAD_LOCK.api[index].get().cast() {
+        return None;
+    }
+    let ns = state.roots[index].as_ref()?.namespace()?;
+    let fbm = Handle::open(ns, c"libfbm.so", NOLOAD)?;
+    fbm.expected_library(ns, c"libfbm.so")?;
+    // The registered root keeps this verified dependency loaded.
+    Some([
+        resolve!(fbm, c"FbmGetDecoderHoldingBufferNum")?,
+        resolve!(fbm, c"FbmGetDisplayBufferNum")?,
+        resolve!(fbm, c"FbmEmptyPictureNum")?,
+    ])
+}
+
+#[cfg(feature = "driver")]
+pub(crate) fn hevc_fbm_counts(api: *const cc_stream_codec_api) -> Option<[FbmCount; 3]> {
+    fbm_counts(CC_CODEC_H265, api)
 }
 
 #[no_mangle]

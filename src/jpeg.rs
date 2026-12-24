@@ -8,8 +8,13 @@ use crate::va_abi::{
     VAPictureParameterBufferJPEGBaseline, VASliceParameterBufferJPEGBaseline,
 };
 use core::ptr::addr_of;
+use std::ffi::c_void;
 use std::os::raw::c_int;
 use std::slice;
+
+extern "C" {
+    fn memchr(buf: *const c_void, byte: c_int, len: usize) -> *mut c_void;
+}
 
 const EINVAL: c_int = 22;
 const ENOTSUP: c_int = 95;
@@ -127,6 +132,70 @@ fn scan_size(data: &[u8], mcus: u32, restart_interval: u16, last: bool) -> Resul
     let mut restarts_seen = 0u32;
     let mut have_data = false;
     let mut size = data.len();
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let tail = &data[pos..];
+        // SAFETY: tail is readable for exactly tail.len() bytes.
+        let hit = unsafe { memchr(tail.as_ptr().cast(), 0xff, tail.len()) };
+        if hit.is_null() {
+            have_data = true;
+            break;
+        }
+        // SAFETY: a nonnull result points into the same tail slice.
+        let start = pos + unsafe { hit.cast::<u8>().offset_from(tail.as_ptr()) } as usize;
+        if start != pos {
+            have_data = true;
+        }
+        let mut i = start + 1;
+        while i < data.len() && data[i] == 0xff {
+            i += 1;
+        }
+        if i == data.len() {
+            return Err(EINVAL);
+        }
+        let code = data[i];
+        i += 1;
+        if code == 0 && i - start == 2 {
+            have_data = true;
+        } else if (0xd0..=0xd7).contains(&code) {
+            if !have_data || restarts_seen >= restarts || code != 0xd0 + (restarts_seen & 7) as u8 {
+                return Err(EINVAL);
+            }
+            restarts_seen += 1;
+            have_data = false;
+        } else if code == 0xd9 && last {
+            size = start;
+            if data[i..].iter().any(|&b| b != 0) {
+                return Err(ENOTSUP);
+            }
+            break;
+        } else {
+            return Err(ENOTSUP);
+        }
+        pos = i;
+    }
+    if have_data && restarts_seen == restarts {
+        Ok(size)
+    } else {
+        Err(EINVAL)
+    }
+}
+
+#[cfg(test)]
+fn scan_size_bytewise(
+    data: &[u8],
+    mcus: u32,
+    restart_interval: u16,
+    last: bool,
+) -> Result<usize, i32> {
+    let restarts = if restart_interval == 0 {
+        0
+    } else {
+        (mcus - 1) / u32::from(restart_interval)
+    };
+    let mut restarts_seen = 0u32;
+    let mut have_data = false;
+    let mut size = data.len();
     let mut i = 0usize;
     while i < data.len() {
         let start = i;
@@ -165,6 +234,31 @@ fn scan_size(data: &[u8], mcus: u32, restart_interval: u16, last: bool) -> Resul
         Ok(size)
     } else {
         Err(EINVAL)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn memchr_scan_matches_bytewise_validation() {
+    let alphabet = [0, 1, 0xff, 0xd0, 0xd1, 0xd9];
+    for len in 0..=5 {
+        let combinations = alphabet.len().pow(len as u32);
+        for mut code in 0..combinations {
+            let mut data = [0; 5];
+            for byte in &mut data[..len] {
+                *byte = alphabet[code % alphabet.len()];
+                code /= alphabet.len();
+            }
+            for (mcus, interval) in [(1, 0), (8, 3)] {
+                for last in [false, true] {
+                    assert_eq!(
+                        scan_size(&data[..len], mcus, interval, last),
+                        scan_size_bytewise(&data[..len], mcus, interval, last),
+                        "{data:02x?} mcus={mcus} interval={interval} last={last}"
+                    );
+                }
+            }
+        }
     }
 }
 

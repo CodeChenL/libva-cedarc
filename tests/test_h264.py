@@ -12,6 +12,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
+# CC_TEST_H264_LENGTH4=1/0 forces the 4-byte length-prefixed AU framing or
+# Annex B; unset follows whatever the library chose for this AU.
+LENGTH4_MODE = os.environ.get("CC_TEST_H264_LENGTH4")
 
 
 def ffmpeg(*args, **kw):
@@ -20,6 +23,42 @@ def ffmpeg(*args, **kw):
 
 def nals(data):
     return [nal.rstrip(b"\0") for nal in re.split(rb"\x00{2,}\x01", data)[1:]]
+
+
+def length4_units(data):
+    units, pos = [], 0
+    while pos < len(data):
+        size = int.from_bytes(data[pos:pos + 4], "big")
+        pos += 4
+        if size == 0 or pos + size > len(data):
+            raise AssertionError("truncated length-prefixed AU")
+        units.append(data[pos:pos + size])
+        pos += size
+    return units
+
+
+def uses_length4(data):
+    if LENGTH4_MODE in ("0", "1"):
+        return LENGTH4_MODE == "1"
+    try:
+        units = length4_units(data)
+    except AssertionError:
+        return False
+    return bool(units) and all(units)
+
+
+def au_nals(data):
+    """NAL units of a bridge AU, normalised like the Annex-B splitter."""
+    if not uses_length4(data):
+        return nals(data)
+    return [unit.rstrip(b"\0") for unit in length4_units(data)]
+
+
+def au_annexb(data):
+    """The bridge AU as a decodable Annex-B stream."""
+    if not uses_length4(data):
+        return data
+    return b"".join(b"\0\0\0\1" + unit for unit in length4_units(data))
 
 
 def trace(path):
@@ -109,7 +148,11 @@ def run_bridge(base, spans, header, profile=None):
         *sys.argv[1:], *([f"-DINTER_PROFILE=VAProfileH264{profile}"] if profile else []),
         str(ROOT / "tests/test_h264.c"), os.environ["CC_TEST_H264_LIB"], "-o", binary,
     ], check=True)
-    return subprocess.run([binary], input=b"".join(spans), stdout=subprocess.PIPE, check=True).stdout
+    env = dict(os.environ)
+    if LENGTH4_MODE in ("0", "1"):
+        env["LIBVA_CEDARC_H264_IP_LENGTH4"] = LENGTH4_MODE
+    return subprocess.run([binary], input=b"".join(spans), stdout=subprocess.PIPE,
+                          check=True, env=env).stdout
 
 
 def check(base, poc):
@@ -135,8 +178,8 @@ def check(base, poc):
     assert all(s["slice_type"] % 5 == 2 for s in slices)
     spans = [raw[0], b"\0\0\1" + raw[1], b"\0\0\0\1" + raw[2] + b"\0\0"]
     au = run_bridge(base, spans, va_fixture(sps, pps, slices, spans))
-    rebuilt.write_bytes(au)
-    rebuilt_nals = nals(au)
+    rebuilt.write_bytes(au_annexb(au))
+    rebuilt_nals = au_nals(au)
     assert [nal[0] & 31 for nal in rebuilt_nals] == [7, 8, 5, 5, 5]
     assert rebuilt_nals[2:] == raw
     rebuilt_sps, rebuilt_pps, _ = trace(rebuilt)
@@ -156,7 +199,9 @@ def check(base, poc):
     ]
     assert len(decoded[0]) == 128 * 96 * 3 // 2
     assert decoded[0] == decoded[1], f"decoded pixels differ for POC {poc}"
-    print(f"POC {poc}: 3 byte-identical slice NALs, pixel SHA256 {hashlib.sha256(decoded[0]).hexdigest()}")
+    framing = " (length4 framing)" if uses_length4(au) else ""
+    print(f"POC {poc}: 3 byte-identical slice NALs{framing}, "
+          f"pixel SHA256 {hashlib.sha256(decoded[0]).hexdigest()}")
 
 
 def check_inter(base, original, matrix4, matrix8, poc_type=0, profile="High", cabac=True):
@@ -183,9 +228,9 @@ def check_inter(base, original, matrix4, matrix8, poc_type=0, profile="High", ca
         rows.append(f"{{ &pic{i}, slices{i}, {hi - lo} }},")
         spans.extend(batch)
     au = run_bridge(base, spans, "\n".join(header + [row, *rows, "};"]), profile=profile)
-    assert [nal for nal in nals(au) if nal[0] & 31 in (1, 5)] == raw
+    assert [nal for nal in au_nals(au) if nal[0] & 31 in (1, 5)] == raw
     rebuilt = base / "rebuilt-inter.h264"
-    rebuilt.write_bytes(au)
+    rebuilt.write_bytes(au_annexb(au))
     if profile != "High":
         rebuilt_sps, rebuilt_pps, _ = trace(rebuilt)
         assert rebuilt_sps["profile_idc"] == profile_idc and "chroma_format_idc" not in rebuilt_sps

@@ -94,6 +94,14 @@ $(rc_sinks): $(RUST_CHECK_DIR)/%.so: $(RUST_CHECK_DIR)/%.o
 $(RUST_CHECK_DIR)/test_hevc $(RUST_CHECK_DIR)/test_h263: %: %.o $(rc_lib)
 	$(HOSTCC) -o "$@" "$<" "$(abspath $(rc_lib))"
 
+.PHONY: rust-check-hevc-a1
+rust-check-hevc-a1: $(RUST_CHECK_DIR)/test_hevc_capture.so $(RUST_CHECK_DIR)/test_hevc_va_sink.so
+	$(rc_env) CC_TEST_VA_CAPTURE="$(abspath $(RUST_CHECK_DIR)/test_hevc_capture.so)" \
+		CC_TEST_VA_SINK="$(abspath $(RUST_CHECK_DIR)/test_hevc_va_sink.so)" \
+		$(PYTHON) tests/test_hevc_a1.py \
+		--capture "$(abspath $(RUST_CHECK_DIR)/test_hevc_capture.so)" \
+		--sink "$(abspath $(RUST_CHECK_DIR)/test_hevc_va_sink.so)"
+
 rust-check-h264: $(rc_lib)
 	$(rc_env) CC_TEST_H264_LIB="$(abspath $(rc_lib))" $(PYTHON) tests/test_h264.py
 
@@ -164,13 +172,17 @@ $(rc_decoder_abi): $(decoder_abi_header) mk/cedar-decoder-abi.mk mk/check-codecs
 	host=$$($(RUSTC) -vV | sed -n 's/^host: //p'); test -n "$$host" && \
 		$(call generate_decoder_abi,$$host,-isystem "$(CEDAR_INCLUDE_DIR)" $(HOST_BINDGEN_CLANG_ARGS),$(HOST_BINDGEN))
 
+# The capability and decoder test modules import generated VA ABI constants.
 .PHONY: rust-check-vp9-p2
-rust-check-vp9-p2: $(rc_decoder_abi)
-	RUSTC="$(RUSTC)" $(CARGO) test --locked --offline --no-default-features \
-		--features va-caps --target-dir "$(RUST_CHECK_DIR)/vp9-p2" va_caps::tests
-	CC_CEDAR_DECODER_BINDINGS="$(abspath $(rc_decoder_abi))" RUSTC="$(RUSTC)" \
+rust-check-vp9-p2: $(rc_va_abi) $(rc_decoder_abi)
+	CC_LIBVA_BINDINGS="$(abspath $(rc_va_abi))" RUSTC="$(RUSTC)" \
 		$(CARGO) test --locked --offline --no-default-features \
-		--features cedar-decoder,surface,sbm-wakeup --target-dir "$(RUST_CHECK_DIR)/vp9-p2" cedar_decoder::
+		--features va-caps,va-abi --target-dir "$(RUST_CHECK_DIR)/vp9-p2" va_caps::tests
+	CC_CEDAR_DECODER_BINDINGS="$(abspath $(rc_decoder_abi))" \
+		CC_LIBVA_BINDINGS="$(abspath $(rc_va_abi))" RUSTC="$(RUSTC)" \
+		$(CARGO) test --locked --offline --no-default-features \
+		--features cedar-decoder,surface,sbm-wakeup,va-abi \
+		--target-dir "$(RUST_CHECK_DIR)/vp9-p2" cedar_decoder::
 
 -include $(rc_va_abi).d $(rc_decoder_abi).d
 -include $(re_test_objs:.o=.d) $(re_abi).d

@@ -38,9 +38,9 @@ int cc_hevc_au_length4(VAProfile profile, const VAPictureParameterBufferHEVC *pi
                        const VAIQMatrixBufferHEVC *iq, const struct cc_hevc_slice *slices,
                        size_t nslices, uint8_t **out, size_t *out_size);
 
-/* Validate the same complete single-slice UHD Main10 P AU and publish only
- * [framed headers][be32 slice size]. The caller must synchronously submit
- * that malloc-owned prefix followed by the original borrowed slice span. */
+/* Validate a complete UHD Main8 or Main10 P AU with a single last slice and
+ * publish only [framed headers][be32 slice size]. The caller must synchronously
+ * submit the malloc-owned prefix followed by the original borrowed slice span. */
 int cc_hevc_au_length4_p_prefix(VAProfile profile, const VAPictureParameterBufferHEVC *pic,
                                 const VAIQMatrixBufferHEVC *iq, const struct cc_hevc_slice *slice,
                                 uint8_t **out, size_t *out_size);

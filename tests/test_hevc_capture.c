@@ -156,6 +156,50 @@ VAStatus vaCreateBuffer(VADisplay dpy, VAContextID context, VABufferType type,
     return status;
 }
 
+static void a1_ref_list(char *text, size_t capacity, unsigned list)
+{
+    unsigned type = slices[0].param.LongSliceFlags.fields.slice_type;
+    text[0] = '\0';
+    if (type == 2 || (type == 1 && list == 1))
+        return;
+    unsigned active = list ? slices[0].param.num_ref_idx_l1_active_minus1
+                           : slices[0].param.num_ref_idx_l0_active_minus1;
+    if (active >= sizeof(slices[0].param.RefPicList[list]) / sizeof(slices[0].param.RefPicList[list][0]))
+        fail("invalid A1 reference count");
+    size_t used = 0;
+    for (unsigned i = 0; i <= active; ++i) {
+        unsigned index = slices[0].param.RefPicList[list][i];
+        if (index >= 15)
+            fail("invalid A1 reference index");
+        int n = snprintf(text + used, capacity - used, "%s%d", used ? "," : "",
+                         pic.ReferenceFrames[index].pic_order_cnt);
+        if (n < 0 || (size_t)n >= capacity - used)
+            fail("A1 reference list truncated");
+        used += (size_t)n;
+    }
+}
+
+/* Record the real VA picture and packed length stream for the A1 replay. */
+static void a1_report(size_t au, int status, const uint8_t *out, size_t bytes)
+{
+    unsigned type = count ? slices[0].param.LongSliceFlags.fields.slice_type : 99;
+    char l0[256], l1[256];
+    a1_ref_list(l0, sizeof(l0), 0);
+    a1_ref_list(l1, sizeof(l1), 1);
+    fprintf(stderr, "HEVC A1: au %zu status %d POC %d type %u L0 [%s] L1 [%s]\n",
+            au, status, pic.CurrPic.pic_order_cnt, type, l0, l1);
+    if (status) {
+        fprintf(stderr, "HEVC A1: AU %zu rejected by cc_hevc_au_length4: %d\n", au, status);
+        return;
+    }
+    const char *out_path = getenv("CC_TEST_HEVC_A1_OUT");
+    if (!out_path)
+        fail("CC_TEST_HEVC_A1_OUT is not set");
+    FILE *file = fopen(out_path, pictures ? "ab" : "wb");
+    if (!file || fwrite(out, 1, bytes, file) != bytes || fclose(file))
+        fail("failed to append packed A1 AU");
+}
+
 VAStatus vaEndPicture(VADisplay dpy, VAContextID context)
 {
     static __typeof__(&vaEndPicture) next;
@@ -168,8 +212,8 @@ VAStatus vaEndPicture(VADisplay dpy, VAContextID context)
         return status;
     if (!have_pic || !data_count || data_count != count)
         fail("incomplete picture");
-    uint8_t *out;
-    size_t bytes;
+    uint8_t *out = NULL;
+    size_t bytes = 0;
     VAProfile profile = pic.bit_depth_luma_minus8 ? VAProfileHEVCMain10 : VAProfileHEVCMain;
     if (getenv("CC_TEST_HEVC_MAIN10")) {
         if (pic.bit_depth_luma_minus8 != 2 || pic.bit_depth_chroma_minus8 != 2 ||
@@ -177,6 +221,21 @@ VAStatus vaEndPicture(VADisplay dpy, VAContextID context)
             fail("expected true UHD Main10 picture parameters");
         fprintf(stderr, "HEVC Main10 VA picture: POC=%d depth=10/10 size=3840x2160 slices=%zu\n",
                 pic.CurrPic.pic_order_cnt, count);
+    }
+    if (getenv("CC_TEST_HEVC_A1_LENGTH4")) {
+        if (profile != VAProfileHEVCMain10 || count != 1)
+            fail("A1 replay expects one Main10 slice per AU");
+        int a1_ret = cc_hevc_au_length4(profile, &pic, have_iq ? &iq : NULL,
+                                        slices, count, &out, &bytes);
+        a1_report(pictures + 1, a1_ret, out, bytes);
+        if (a1_ret)
+            exit(1);
+        pictures++;
+        free(out);
+        for (size_t i = 0; i < count; i++)
+            free((void *)slices[i].data);
+        have_pic = have_iq = count = data_count = 0;
+        return status;
     }
     const char *trace = getenv("CC_TEST_HEVC_B_TRACE");
     int ret = trace

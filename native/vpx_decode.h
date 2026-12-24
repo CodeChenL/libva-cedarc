@@ -57,19 +57,19 @@ int cc_vp8_frame(const VAPictureParameterBufferVP8 *pic,
                  const uint8_t *payload, size_t payload_size,
                  const struct cc_vp8_tag *stripped_tag, struct cc_vpx_frame *out);
 
-/* Explicit opt-in for a VA VLD decode-surface path only. The selected slice
- * must start at the control partition (ordinary FFmpeg VA SliceData).
- * Same validation and borrowed spans as cc_vp8_frame, but synthesizes
- * show_frame=1 and both scale codes=0. This preserves reconstruction at
- * coded dimensions, not the original bytes or display semantics.
+/* VA VLD decode-surface input. When the buffer contains the entire AU,
+ * slice_data_size counts that AU and slice_data_offset locates the control
+ * partition. The original tag and visibility are preserved.
+ *
+ * When the selected span starts at the control partition (FFmpeg VA
+ * SliceData), reconstruct the tag with show_frame=1 and no scaling.
  *
  * Submit every coded frame, including hidden references, in decode order.
  * Call only if the VA client explicitly selects the reconstruction surface,
  * and the backend can identify completion on that surface independently of
  * its output queue. Recycle queued pictures, including newly queued hidden
  * pictures, without presenting, scaling, or releasing active references.
- * out->show_frame describes the synthetic tag, never the original frame's
- * visibility. Not a playback or bitstream export API.
+ * For stripped input, out->show_frame describes the synthetic tag.
  */
 int cc_vp8_frame_normalize(const VAPictureParameterBufferVP8 *pic,
                            const VASliceParameterBufferVP8 *slice,

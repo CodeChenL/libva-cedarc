@@ -1,6 +1,15 @@
 //! Rust components of the CedarC VA driver. The installed libva interface stays C.
 //! Private Cedar structs are never exposed as public Rust types.
 
+// Diagnostics must not abort the host application when stderr is closed.
+#[cfg(any(feature = "cedar-decoder", feature = "cedar-encoder", feature = "va-encode"))]
+macro_rules! log {
+    ($($args:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($args)*);
+    }};
+}
+
 #[cfg(any(feature = "h264", feature = "hevc"))]
 mod au_output;
 #[cfg(feature = "cedar-decoder")]
