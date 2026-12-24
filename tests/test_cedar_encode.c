@@ -11,6 +11,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -26,6 +27,20 @@ static uint32_t address = 0x10000;
 static enum { NONE, CREATED, INITIALIZED, MAPPED, QUEUED, ENCODED, USED,
               STOPPED, UNMAPPED, BORROWED } phase;
 static bool no_device, non_cma, no_ack, bad_packet, non_key;
+static bool cache_case, wrong_ack, pending_writer;
+static bool uhd_configured, vbv_set, reject_vbv;
+static unsigned gets, frees, stopped, live_maps;
+static unsigned held_dma_checks, held_exporter_checks;
+static struct { int fd; uint32_t iova; ino_t ino; } mappings[3];
+static ino_t expected_ino;
+static const unsigned UHD_UV = 3840 * 2176;
+static unsigned cache_w = 3840, cache_h = 2160, cache_stride = 3840;
+static unsigned cache_uv = UHD_UV;
+static unsigned cache_y_offset = 0;
+static VENC_H264LEVELTYPE cache_level = VENC_H264Level51;
+static int cache_bitrate = 8000000;
+static bool cache_uhd = true;
+
 static bool ve2_access = true, heap_access;
 static unsigned force_count;
 static enum cc_encode_profile h264_profile = CC_ENCODE_H264_HIGH;
@@ -36,6 +51,18 @@ static uint8_t head[] = {0, 0};
 static uint8_t tail[] = {1, 0x65};
 static uint8_t last[] = {0x88};
 static uint8_t jpeg[] = {0xff, 0xd8, 0xff, 0xd9};
+
+int __real_poll(struct pollfd *, nfds_t, int);
+int __wrap_poll(struct pollfd *fds, nfds_t count, int timeout)
+{
+    if (!pending_writer)
+        return __real_poll(fds, count, timeout);
+    struct stat st;
+    assert(count == 1 && timeout == 0 && fds[0].events == POLLIN);
+    assert(fstat(fds[0].fd, &st) == 0 && st.st_ino == expected_ino);
+    fds[0].revents = 0;
+    return 0;
+}
 
 int __wrap_stat64(const char *path, struct stat *st)
 {
@@ -73,6 +100,7 @@ int __wrap_faccessat(int dirfd, const char *path, int mode, int flags)
 int __wrap_fstatfs64(int fd, struct statfs *fs)
 {
     assert(fcntl(fd, F_GETFD) & FD_CLOEXEC);
+    held_dma_checks++;
     fs->f_type = 0x444d4142;
     return 0;
 }
@@ -83,6 +111,7 @@ FILE *__wrap_fopen64(const char *path, const char *mode)
     static char system[] = "pos:\t0\nexp_name:\tsystem\n";
     assert(strncmp(path, "/proc/self/fdinfo/", 18) == 0);
     assert(strcmp(mode, "re") == 0);
+    held_exporter_checks++;
     return non_cma ? fmemopen(system, sizeof(system) - 1, "r")
                    : fmemopen(cma, sizeof(cma) - 1, "r");
 }
@@ -103,6 +132,7 @@ VideoEncoder *VideoEncCreate(VENC_CODEC_TYPE type)
     assert(phase == NONE);
     phase = CREATED;
     codec = type;
+    uhd_configured = vbv_set = false;
     return &handle;
 }
 
@@ -114,10 +144,19 @@ int VideoEncSetParameter(VideoEncoder *enc, VENC_INDEXTYPE index, void *data)
         assert(codec == VENC_CODEC_JPEG && phase == CREATED && *(int *)data == 0);
         break;
     case VENC_IndexParamJpegQuality:
-        assert(codec == VENC_CODEC_JPEG && phase == CREATED && *(int *)data == 75);
+        assert(codec == VENC_CODEC_JPEG && phase == CREATED &&
+               *(int *)data == (cache_case && cache_w == 3840 ? 50 : 75));
         break;
     case VENC_IndexParamH264Param: {
         const VencH264Param *p = data;
+        if (cache_case) {
+            assert(codec == VENC_CODEC_H264 && phase == CREATED &&
+                p->sProfileLevel.nProfile == VENC_H264ProfileHigh &&
+                p->sProfileLevel.nLevel == cache_level &&
+                p->nBitrate == cache_bitrate && p->nMaxKeyInterval == 30);
+            uhd_configured = true;
+            break;
+        }
         bool baseline = h264_profile == CC_ENCODE_H264_BASELINE ||
                         h264_profile == CC_ENCODE_H264_CONSTRAINED_BASELINE;
         assert(codec == VENC_CODEC_H264 && phase == CREATED &&
@@ -132,6 +171,13 @@ int VideoEncSetParameter(VideoEncoder *enc, VENC_INDEXTYPE index, void *data)
                p->sRcParam.eRcMode == AW_CBR);
         break;
     }
+    case VENC_IndexParamSetVbvSize:
+        assert(cache_case && phase == CREATED && uhd_configured && !vbv_set &&
+               *(const int *)data == 2 * 1024 * 1024);
+        vbv_set = true;
+        if (reject_vbv)
+            return VENC_RESULT_NOT_SUPPORT;
+        break;
     case VENC_IndexParamH264ConstraintFlag: {
         const VencH264ConstraintFlag *p = data;
         assert(codec == VENC_CODEC_H264 && phase == CREATED &&
@@ -150,6 +196,18 @@ int VideoEncSetParameter(VideoEncoder *enc, VENC_INDEXTYPE index, void *data)
                p->idr_period == 30 && p->nIntraPeriod == 30);
         break;
     }
+    case VENC_IndexParamH265Trans: {
+        const VencH265TranS *p = data;
+        assert(codec == VENC_CODEC_H265 && phase == CREATED &&
+               p->transform_skip_enabled_flag == 0 && p->chroma_qp_offset == 0);
+        break;
+    }
+    case VENC_IndexParamH265Sao: {
+        const VencH265SaoS *p = data;
+        assert(codec == VENC_CODEC_H265 && phase == CREATED &&
+               p->slice_sao_luma_flag == 1 && p->slice_sao_chroma_flag == 1);
+        break;
+    }
     case VENC_IndexParamForceKeyFrame:
         assert(codec != VENC_CODEC_JPEG && phase == MAPPED && *(int *)data == 1);
         force_count++;
@@ -163,6 +221,14 @@ int VideoEncSetParameter(VideoEncoder *enc, VENC_INDEXTYPE index, void *data)
 int VideoEncInit(VideoEncoder *enc, VencBaseConfig *base)
 {
     assert(enc == &handle && phase == CREATED && base->memops == MemAdapterGetOpsS());
+    if (cache_case) {
+        assert((cache_uhd ? vbv_set : !vbv_set) && !reject_vbv);
+        assert(base->nInputWidth == cache_w && base->nInputHeight == cache_h &&
+               base->nDstWidth == cache_w && base->nDstHeight == cache_h &&
+               base->nStride == cache_stride && base->eInputFormat == VENC_PIXEL_YUV420SP);
+        phase = INITIALIZED;
+        return 0;
+    }
     assert(base->nInputWidth == 96 && base->nInputHeight == 48 &&
            base->nDstWidth == 96 && base->nDstHeight == 48 && base->nStride == 128 &&
            base->eInputFormat == VENC_PIXEL_YUV420SP);
@@ -186,12 +252,44 @@ void VideoEncoderGetVeIommuAddr(VideoEncoder *enc, struct user_iommu_param *map)
     assert(enc == &handle && phase == INITIALIZED && map->iommu_addr == 0 &&
            fcntl(map->fd, F_GETFD) >= 0);
     held_fd = map->fd;
+    if (cache_case) {
+        struct stat st;
+        assert(fstat(map->fd, &st) == 0 && st.st_ino == expected_ino);
+        assert(live_maps < 3);
+        for (unsigned i = 0; i < 3; ++i) {
+            if (!mappings[i].iova) {
+                map->iommu_addr = 0x10000 + 0x1000000 * gets++;
+                mappings[i].fd = map->fd;
+                mappings[i].iova = map->iommu_addr;
+                mappings[i].ino = st.st_ino;
+                live_maps++;
+                phase = MAPPED;
+                return;
+            }
+        }
+        assert(0);
+    }
     map->iommu_addr = address;
     phase = MAPPED;
 }
 
 int AddOneInputBuffer(VideoEncoder *enc, VencInputBuffer *in)
 {
+    if (cache_case) {
+        assert(enc == &handle && (phase == MAPPED || phase == INITIALIZED));
+        assert(in->nShareBufFd == -1 && !in->pAddrVirY && !in->pAddrVirC &&
+            (uintptr_t)in->pAddrPhyC == (uintptr_t)in->pAddrPhyY + cache_uv);
+        for (unsigned i = 0; i < 3; ++i) {
+            if (mappings[i].iova + cache_y_offset == (uintptr_t)in->pAddrPhyY) {
+                held_fd = mappings[i].fd;
+                assert(mappings[i].ino == expected_ino && fcntl(held_fd, F_GETFD) >= 0);
+                queued = *in;
+                phase = QUEUED;
+                return 0;
+            }
+        }
+        assert(0);
+    }
     assert(enc == &handle && phase == MAPPED && fcntl(held_fd, F_GETFD) >= 0);
     assert(in->nShareBufFd == -1 && !in->pAddrVirY && !in->pAddrVirC &&
            !in->bAllocMemSelf && (uintptr_t)in->pAddrPhyY == address + 64 &&
@@ -215,12 +313,21 @@ int AlreadyUsedInputBuffer(VideoEncoder *enc, VencInputBuffer *in)
     if (no_ack)
         return -1;
     *in = queued;
+    if (wrong_ack)
+        in->pAddrPhyC = in->pAddrPhyY;
     phase = USED;
     return 0;
 }
 
 int VideoEncUnInit(VideoEncoder *enc)
 {
+    if (cache_case) {
+        assert(enc == &handle && (phase == ENCODED || phase == USED) &&
+               (no_ack || wrong_ack) && live_maps && fcntl(held_fd, F_GETFD) >= 0);
+        stopped++;
+        phase = STOPPED;
+        return 0;
+    }
     assert(enc == &handle && phase == ENCODED && no_ack &&
            fcntl(held_fd, F_GETFD) >= 0);
     phase = STOPPED;
@@ -229,6 +336,22 @@ int VideoEncUnInit(VideoEncoder *enc)
 
 void VideoEncoderFreeVeIommuAddr(VideoEncoder *enc, struct user_iommu_param *map)
 {
+    if (cache_case) {
+        assert(enc == &handle && (!wrong_ack || phase == STOPPED));
+        assert(phase == INITIALIZED || phase == MAPPED || phase == USED || phase == STOPPED);
+        for (unsigned i = 0; i < 3; ++i) {
+            if (mappings[i].iova == map->iommu_addr) {
+                struct stat st;
+                assert(map->fd == mappings[i].fd && fstat(map->fd, &st) == 0 &&
+                       st.st_ino == mappings[i].ino);
+                mappings[i].iova = 0;
+                live_maps--;
+                frees++;
+                return;
+            }
+        }
+        assert(0);
+    }
     assert(enc == &handle && (phase == USED || phase == MAPPED || phase == STOPPED));
     assert(map->fd == held_fd && map->iommu_addr == address &&
            fcntl(held_fd, F_GETFD) >= 0);
@@ -237,6 +360,11 @@ void VideoEncoderFreeVeIommuAddr(VideoEncoder *enc, struct user_iommu_param *map
 
 int ValidBitstreamFrameNum(VideoEncoder *enc)
 {
+    if (cache_case) {
+        assert(enc == &handle && phase == USED);
+        phase = UNMAPPED;
+        return 1;
+    }
     assert(enc == &handle && phase == UNMAPPED && fcntl(held_fd, F_GETFD) < 0);
     return 1;
 }
@@ -273,6 +401,12 @@ int FreeOneBitStreamFrame(VideoEncoder *enc, VencOutputBuffer *out)
 
 void VideoEncDestroy(VideoEncoder *enc)
 {
+    if (cache_case) {
+        assert(enc == &handle && !live_maps && (phase == INITIALIZED || phase == STOPPED ||
+               (phase == CREATED && reject_vbv && vbv_set)));
+        phase = NONE;
+        return;
+    }
     assert(enc == &handle && (phase == INITIALIZED || (phase == UNMAPPED && no_ack)));
     phase = NONE;
 }
@@ -330,19 +464,28 @@ static void experimental_profiles(struct cc_encode_config cfg, const struct cc_e
     for (size_t i = 0; i < sizeof(profiles) / sizeof(profiles[0]); i++) {
         bool main = profiles[i] == CC_ENCODE_H264_MAIN;
         cfg.profile = h264_profile = profiles[i];
-        assert(cc_encode_validate_config(&cfg) == 0);
-        assert(cc_encode_available(cfg.profile) == 0);
         cfg.verify_experimental_h264 = NULL;
         cfg.verify_opaque = NULL;
-        assert(cc_encode_open(&enc, &cfg) == -ENOTSUP && !enc && phase == NONE);
-        cfg.verify_experimental_h264 = verify_picture;
-        cfg.verify_opaque = &verified;
         mock_headers = main ? main_headers : cb_headers;
         mock_headers_size = main ? sizeof(main_headers) : sizeof(cb_headers);
         mock_frame = main ? main_idr : cb_idr;
         mock_frame_size = main ? sizeof(main_idr) : sizeof(cb_idr);
         cb_headers[6] = h264_profile == CC_ENCODE_H264_BASELINE ? 0x80 : 0xc0;
         unsigned calls = verified.calls;
+        assert(cc_encode_validate_config(&cfg) == 0);
+        assert(cc_encode_open(&enc, &cfg) == 0);
+        assert(cc_encode_submit(enc, in, &packet) == 0 && packet.key_frame);
+        assert(packet.size == mock_headers_size + mock_frame_size);
+        assert(memcmp(packet.data, mock_headers, mock_headers_size) == 0);
+        assert(memcmp(packet.data + mock_headers_size, mock_frame, mock_frame_size) == 0);
+        assert(verified.calls == calls);
+        cc_encode_packet_free(&packet);
+        cc_encode_close(enc);
+        enc = NULL;
+
+        cfg.verify_experimental_h264 = verify_picture;
+        cfg.verify_opaque = &verified;
+        assert(cc_encode_validate_config(&cfg) == 0);
         /* Reject profile/constraint/level or PPS entropy mismatches at open. */
         const size_t offsets[] = { 5, 6, 7, 30 };
         const uint8_t changes[] = { 0x20, 0x40, 0x01, 0x20 };
@@ -444,9 +587,437 @@ static void uhd_config_and_layout(void)
     assert(cc_encode_validate_config(&bad) == -EINVAL);
 }
 
+int cc_test_submit_owned_uhd(struct cc_encoder *, const struct cc_encode_input *, struct cc_encode_packet *);
+void cc_test_retire_surface_input(struct cc_encoder *, int);
+int cc_test_submit_owned(struct cc_encoder *, const struct cc_encode_input *, struct cc_encode_packet *);
+int cc_test_prepare_submit_owned(struct cc_encoder *, const struct cc_encode_config *,
+                                 const struct cc_encode_input *, struct cc_encode_packet *);
+int cc_test_prepare_submit_input(struct cc_encoder *, const struct cc_encode_config *,
+                                 const struct cc_encode_input *, struct cc_encode_packet *,
+                                 bool);
+
+static int cached_frame(struct cc_encoder *enc, int fd, int64_t pts)
+{
+    struct stat st;
+    assert(fstat(fd, &st) == 0);
+    expected_ino = st.st_ino;
+    struct cc_encode_input input = {
+        .fd = fd, .size = UHD_UV * 3 / 2, .pitch = 3840, .uv_offset = UHD_UV,
+        .width = 3840, .height = 2160, .pts = pts,
+    };
+    struct cc_encode_packet packet = {0};
+    unsigned dma = held_dma_checks, exporter = held_exporter_checks;
+    int rc = cc_test_submit_owned_uhd(enc, &input, &packet);
+    assert(held_dma_checks == dma + 1 && held_exporter_checks == exporter + 1);
+    assert(rc ? !packet.data : packet.data && packet.pts == pts);
+    cc_encode_packet_free(&packet);
+    return rc;
+}
+
+static void owned_uhd_iova_cache(void)
+{
+    const struct cc_encode_config avc = {
+        .profile = CC_ENCODE_H264_HIGH, .width = 3840, .height = 2160, .pitch = 3840,
+        .fps = 30, .gop = 30, .bitrate = 8000000, .level = 51,
+    };
+    int fd[4];
+    for (unsigned i = 0; i < 4; ++i) {
+        fd[i] = memfd_create("uhd-owned-mock", MFD_CLOEXEC);
+        assert(fd[i] >= 0 && ftruncate(fd[i], UHD_UV * 3 / 2) == 0);
+    }
+    struct cc_encoder *enc = NULL;
+    cache_case = true;
+    reject_vbv = true;
+    assert(cc_encode_open(&enc, &avc) == -ENOTSUP && !enc && phase == NONE);
+    reject_vbv = false;
+    assert(cc_encode_open(&enc, &avc) == 0);
+    assert(cached_frame(enc, fd[0], 1) == 0 && gets == 1 && frees == 0);
+    int alias = dup(fd[0]);
+    assert(alias >= 0 && cached_frame(enc, alias, 2) == 0 && gets == 1 && frees == 0);
+    assert(dup2(fd[1], fd[0]) == fd[0]); /* Equal fd number, different inode. */
+    assert(cached_frame(enc, fd[0], 3) == 0 && gets == 2 && frees == 0);
+    assert(cached_frame(enc, fd[2], 4) == 0 && gets == 3 && live_maps == 3);
+    assert(cached_frame(enc, fd[3], 5) == 0 && gets == 4 && frees == 1 && live_maps == 3);
+    cc_test_retire_surface_input(enc, fd[2]);
+    assert(frees == 2 && live_maps == 2 && fcntl(fd[2], F_GETFD) >= 0);
+    wrong_ack = true;
+    assert(cached_frame(enc, fd[1], 6) == -EIO && stopped == 1);
+    assert(gets == 4 && frees == 4 && !live_maps && phase == NONE);
+    cc_encode_close(enc);
+    wrong_ack = false;
+    assert(cc_encode_open(&enc, &avc) == 0);
+    assert(cached_frame(enc, fd[1], 7) == 0 && gets == 5 && frees == 4);
+    cc_encode_close(enc);
+    assert(frees == 5 && !live_maps && phase == NONE);
+    cache_case = false;
+    close(alias);
+    for (unsigned i = 0; i < 4; ++i)
+        close(fd[i]);
+    puts("owned UHD IOVA cache: PASS");
+}
+
+static void expect_ino(int fd)
+{
+    struct stat st;
+    assert(fstat(fd, &st) == 0);
+    expected_ino = st.st_ino;
+}
+
+static int non_uhd_cached_frame(struct cc_encoder *enc, int fd, int64_t pts)
+{
+    expect_ino(fd);
+    struct cc_encode_input input = {
+        .fd = fd, .size = 16384, .pitch = 128, .y_offset = 64, .uv_offset = 8256,
+        .width = 96, .height = 48, .pts = pts,
+    };
+    struct cc_encode_packet packet = {0};
+    unsigned dma = held_dma_checks, exporter = held_exporter_checks;
+    int rc = cc_test_submit_owned(enc, &input, &packet);
+    assert(held_dma_checks == dma + 1 && held_exporter_checks == exporter + 1);
+    assert(rc ? !packet.data : packet.data && packet.pts == pts);
+    cc_encode_packet_free(&packet);
+    return rc;
+}
+
+static void owned_non_uhd_iova_cache(void)
+{
+    const struct cc_encode_config avc = {
+        .profile = CC_ENCODE_H264_HIGH, .width = 96, .height = 48, .pitch = 128,
+        .fps = 30000, .fps_den = 1000, .gop = 30, .bitrate = 1000000,
+        .level = 31, .qp_min = 18, .qp_max = 40, .qp_init = 26,
+    };
+    int fd[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        fd[i] = memfd_create("non-uhd-owned-mock", MFD_CLOEXEC);
+        assert(fd[i] >= 0 && ftruncate(fd[i], 16384) == 0);
+    }
+    assert(cc_encode_validate_config(&avc) == 0);
+    struct cc_encoder *enc = NULL;
+    cache_case = true;
+    cache_uhd = false;
+    cache_w = 96;
+    cache_h = 48;
+    cache_stride = 128;
+    cache_uv = 8192;
+    cache_y_offset = 64;
+    cache_level = VENC_H264Level31;
+    cache_bitrate = 1000000;
+    gets = frees = stopped = live_maps = 0;
+    memset(mappings, 0, sizeof(mappings));
+    assert(cc_encode_open(&enc, &avc) == 0);
+    /* The first owned frame maps; the same backing reuses that mapping. */
+    assert(non_uhd_cached_frame(enc, fd[0], 1) == 0 && gets == 1 && frees == 0);
+    assert(non_uhd_cached_frame(enc, fd[0], 2) == 0 && gets == 1 && frees == 0 &&
+           live_maps == 1);
+    /* A different backing maps again without releasing the first. */
+    assert(non_uhd_cached_frame(enc, fd[1], 3) == 0 && gets == 2 && frees == 0 &&
+           live_maps == 2);
+    /* Surface teardown retires only that backing's mapping. */
+    cc_test_retire_surface_input(enc, fd[0]);
+    assert(frees == 1 && live_maps == 1 && fcntl(fd[0], F_GETFD) >= 0);
+    /* An ephemeral direct input never caches and maps per frame. */
+    expect_ino(fd[2]);
+    struct cc_encode_input external = {
+        .fd = fd[2], .size = 16384, .pitch = 128, .y_offset = 64, .uv_offset = 8256,
+        .width = 96, .height = 48, .pts = 4,
+    };
+    struct cc_encode_packet packet = {0};
+    assert(cc_encode_submit(enc, &external, &packet) == 0);
+    cc_encode_packet_free(&packet);
+    assert(gets == 3 && frees == 3 && !live_maps);
+    cc_encode_close(enc);
+    assert(phase == NONE);
+    cache_case = false;
+    cache_uhd = true;
+    cache_w = 3840;
+    cache_h = 2160;
+    cache_stride = 3840;
+    cache_uv = UHD_UV;
+    cache_y_offset = 0;
+    cache_level = VENC_H264Level51;
+    cache_bitrate = 8000000;
+    for (unsigned i = 0; i < 3; ++i)
+        close(fd[i]);
+    puts("owned non-UHD IOVA cache: PASS");
+}
+
+static void owned_prepared_submit_holds_once(void)
+{
+    const struct cc_encode_config avc = {
+        .profile = CC_ENCODE_H264_HIGH, .width = 96, .height = 48, .pitch = 128,
+        .fps = 30000, .fps_den = 1000, .gop = 30, .bitrate = 1000000,
+        .level = 31, .qp_min = 18, .qp_max = 40, .qp_init = 26,
+    };
+    int fd = memfd_create("prepared-owned-mock", MFD_CLOEXEC);
+    assert(fd >= 0 && ftruncate(fd, 16384) == 0);
+    struct cc_encoder *enc = NULL;
+    cache_case = true;
+    cache_uhd = false;
+    cache_w = 96;
+    cache_h = 48;
+    cache_stride = 128;
+    cache_uv = 8192;
+    cache_y_offset = 64;
+    cache_level = VENC_H264Level31;
+    cache_bitrate = 1000000;
+    gets = frees = stopped = live_maps = 0;
+    memset(mappings, 0, sizeof(mappings));
+    assert(cc_encode_open(&enc, &avc) == 0);
+    struct cc_encode_input input = {
+        .fd = fd, .size = 16384, .pitch = 128, .y_offset = 64, .uv_offset = 8256,
+        .width = 96, .height = 48, .pts = 1,
+    };
+    struct cc_encode_packet packet = {0};
+    unsigned dma = held_dma_checks, exporter = held_exporter_checks;
+    expect_ino(fd);
+    assert(cc_test_prepare_submit_owned(enc, &avc, &input, &packet) == 0);
+    /* One hold_input per frame: exactly one fstatfs64 and one fdinfo read. */
+    assert(held_dma_checks == dma + 1 && held_exporter_checks == exporter + 1);
+    assert(packet.data && packet.pts == 1);
+    cc_encode_packet_free(&packet);
+    /* The IOVA mapping cache still applies across prepared submits. */
+    expect_ino(fd);
+    input.pts = 2;
+    assert(cc_test_prepare_submit_owned(enc, &avc, &input, &packet) == 0);
+    assert(held_dma_checks == dma + 2 && held_exporter_checks == exporter + 2);
+    assert(gets == 1 && frees == 0 && live_maps == 1);
+    cc_encode_packet_free(&packet);
+    /* An invalid layout is refused before the SDK is touched. */
+    struct cc_encode_input bad = input;
+    bad.size++;
+    assert(cc_test_prepare_submit_owned(enc, &avc, &bad, &packet) == -ENOTSUP);
+    assert(!packet.data && phase == INITIALIZED);
+    /* Surface teardown retires the cached mapping before the encoder closes. */
+    cc_test_retire_surface_input(enc, fd);
+    assert(frees == 1 && !live_maps);
+    cc_encode_close(enc);
+    assert(phase == NONE);
+    cache_case = false;
+    cache_uhd = true;
+    cache_w = 3840;
+    cache_h = 2160;
+    cache_stride = 3840;
+    cache_uv = UHD_UV;
+    cache_y_offset = 0;
+    cache_level = VENC_H264Level51;
+    cache_bitrate = 8000000;
+    close(fd);
+    puts("owned prepared submit holds once: PASS");
+}
+
+static void external_prepared_submit_holds_once(void)
+{
+    const struct cc_encode_config avc = {
+        .profile = CC_ENCODE_H264_HIGH, .width = 96, .height = 48, .pitch = 128,
+        .fps = 30000, .fps_den = 1000, .gop = 30, .bitrate = 1000000,
+        .level = 31, .qp_min = 18, .qp_max = 40, .qp_init = 26,
+    };
+    int fd = memfd_create("prepared-external-mock", MFD_CLOEXEC);
+    assert(fd >= 0 && ftruncate(fd, 16384) == 0);
+    struct cc_encoder *enc = NULL;
+    cache_case = true;
+    cache_uhd = false;
+    cache_w = 96;
+    cache_h = 48;
+    cache_stride = 128;
+    cache_uv = 8192;
+    cache_y_offset = 64;
+    cache_level = VENC_H264Level31;
+    cache_bitrate = 1000000;
+    gets = frees = stopped = live_maps = 0;
+    memset(mappings, 0, sizeof(mappings));
+    assert(cc_encode_open(&enc, &avc) == 0);
+    struct cc_encode_input input = {
+        .fd = fd, .size = 16384, .pitch = 128, .y_offset = 64, .uv_offset = 8256,
+        .width = 96, .height = 48, .pts = 1,
+    };
+    struct cc_encode_packet packet = {0};
+    unsigned dma = held_dma_checks, exporter = held_exporter_checks;
+    expect_ino(fd);
+    assert(cc_test_prepare_submit_input(enc, &avc, &input, &packet, false) == 0);
+    /* Preparation owns one hold and submit does not validate the fd again. */
+    assert(held_dma_checks == dma + 1 && held_exporter_checks == exporter + 1);
+    assert(packet.data && packet.pts == 1);
+    cc_encode_packet_free(&packet);
+    /* External inputs remain uncached and release each frame's IOVA mapping. */
+    assert(gets == 1 && frees == 1 && !live_maps);
+    expect_ino(fd);
+    input.pts = 2;
+    assert(cc_test_prepare_submit_input(enc, &avc, &input, &packet, false) == 0);
+    assert(held_dma_checks == dma + 2 && held_exporter_checks == exporter + 2);
+    assert(gets == 2 && frees == 2 && !live_maps);
+    cc_encode_packet_free(&packet);
+    /* Invalid input still returns before the SDK is touched. */
+    struct cc_encode_input bad = input;
+    bad.size++;
+    assert(cc_test_prepare_submit_input(enc, &avc, &bad, &packet, false) == -ENOTSUP);
+    assert(!packet.data && phase == INITIALIZED);
+    cc_encode_close(enc);
+    assert(phase == NONE);
+    cache_case = false;
+    cache_uhd = true;
+    cache_w = 3840;
+    cache_h = 2160;
+    cache_stride = 3840;
+    cache_uv = UHD_UV;
+    cache_y_offset = 0;
+    cache_level = VENC_H264Level51;
+    cache_bitrate = 8000000;
+    close(fd);
+    puts("external prepared submit holds once: PASS");
+}
+
+static void imported_prepared_submit_reuses_surface_mapping(void)
+{
+    const struct cc_encode_config avc = {
+        .profile = CC_ENCODE_H264_HIGH, .width = 96, .height = 48, .pitch = 128,
+        .fps = 30000, .fps_den = 1000, .gop = 30, .bitrate = 1000000,
+        .level = 31, .qp_min = 18, .qp_max = 40, .qp_init = 26,
+    };
+    int fd = memfd_create("prepared-imported-mock", MFD_CLOEXEC);
+    assert(fd >= 0 && ftruncate(fd, 16384) == 0);
+    struct cc_encoder *enc = NULL;
+    cache_case = true;
+    cache_uhd = false;
+    cache_w = 96;
+    cache_h = 48;
+    cache_stride = 128;
+    cache_uv = 8192;
+    cache_y_offset = 64;
+    cache_level = VENC_H264Level31;
+    cache_bitrate = 1000000;
+    gets = frees = stopped = live_maps = 0;
+    memset(mappings, 0, sizeof(mappings));
+    assert(cc_encode_open(&enc, &avc) == 0);
+    struct cc_encode_input input = {
+        .fd = fd, .size = 16384, .pitch = 128, .y_offset = 64, .uv_offset = 8256,
+        .width = 96, .height = 48, .pts = 1,
+    };
+    struct cc_encode_packet packet = {0};
+    unsigned dma = held_dma_checks, exporter = held_exporter_checks;
+    expect_ino(fd);
+    assert(cc_test_prepare_submit_input(enc, &avc, &input, &packet, true) == 0);
+    assert(held_dma_checks == dma + 1 && held_exporter_checks == exporter + 1);
+    cc_encode_packet_free(&packet);
+    expect_ino(fd);
+    input.pts = 2;
+    assert(cc_test_prepare_submit_input(enc, &avc, &input, &packet, true) == 0);
+    assert(held_dma_checks == dma + 2 && held_exporter_checks == exporter + 2);
+    assert(gets == 1 && frees == 0 && live_maps == 1);
+    cc_encode_packet_free(&packet);
+    /* Surface teardown retires the imported backing's cached IOVA mapping. */
+    cc_test_retire_surface_input(enc, fd);
+    assert(gets == 1 && frees == 1 && !live_maps);
+    cc_encode_close(enc);
+    assert(phase == NONE);
+    cache_case = false;
+    cache_uhd = true;
+    cache_w = 3840;
+    cache_h = 2160;
+    cache_stride = 3840;
+    cache_uv = UHD_UV;
+    cache_y_offset = 0;
+    cache_level = VENC_H264Level51;
+    cache_bitrate = 8000000;
+    close(fd);
+    puts("imported prepared submit reuses surface mapping: PASS");
+}
+
+static void exercise_prepared_mapping(
+    const struct cc_encode_config *cfg,
+    const char *label)
+{
+    const uint32_t size = cache_uv * 3 / 2;
+    int fd = memfd_create("prepared-input-mock", MFD_CLOEXEC);
+    assert(fd >= 0 && ftruncate(fd, size) == 0);
+    struct cc_encoder *enc = NULL;
+    gets = frees = stopped = live_maps = 0;
+    memset(mappings, 0, sizeof(mappings));
+    assert(cc_encode_open(&enc, cfg) == 0);
+    struct cc_encode_input input = {
+        .fd = fd, .size = size, .pitch = cfg->pitch, .y_offset = 0, .uv_offset = cache_uv,
+        .width = cfg->width, .height = cfg->height, .pts = 1,
+    };
+    struct cc_encode_packet packet = {0};
+    unsigned dma = held_dma_checks, exporter = held_exporter_checks;
+    expect_ino(fd);
+    assert(cc_test_prepare_submit_input(enc, cfg, &input, &packet, true) == 0);
+    assert(held_dma_checks == dma + 1 && held_exporter_checks == exporter + 1);
+    cc_encode_packet_free(&packet);
+    expect_ino(fd);
+    input.pts = 2;
+    /* A live IOVA is not proof that the next writer has finished. */
+    pending_writer = true;
+    assert(cc_test_prepare_submit_input(enc, cfg, &input, &packet, true) == -EAGAIN);
+    assert(!packet.data && phase == INITIALIZED && queued.nPts == 1);
+    assert(gets == 1 && frees == 0 && live_maps == 1);
+    pending_writer = false;
+    assert(cc_test_prepare_submit_input(enc, cfg, &input, &packet, true) == 0);
+    assert(held_dma_checks == dma + 3 && held_exporter_checks == exporter + 3);
+    assert(packet.pts == 2 && queued.nPts == 2);
+    assert(gets == 1 && frees == 0 && live_maps == 1);
+    cc_encode_packet_free(&packet);
+
+    struct cc_encode_input bad = input;
+    bad.uv_offset--;
+    assert(cc_test_prepare_submit_input(enc, cfg, &bad, &packet, true) == -ENOTSUP);
+    assert(!packet.data && phase == INITIALIZED);
+
+    cc_test_retire_surface_input(enc, fd);
+    assert(gets == 1 && frees == 1 && !live_maps);
+    input.pts = 3;
+    assert(cc_test_prepare_submit_input(enc, cfg, &input, &packet, false) == 0);
+    assert(gets == 2 && frees == 2 && !live_maps);
+    cc_encode_packet_free(&packet);
+    cc_encode_close(enc);
+    assert(phase == NONE);
+    close(fd);
+    printf("%s prepared submit reuses surface mapping: PASS\n", label);
+}
+
+static void prepared_submit_reuses_surface_mapping(void)
+{
+    const struct cc_encode_config avc = {
+        .profile = CC_ENCODE_H264_HIGH, .width = 3840, .height = 2160, .pitch = 3840,
+        .fps = 30, .gop = 30, .bitrate = 8000000, .level = 51,
+    };
+    const struct cc_encode_config jpeg = {
+        .profile = CC_ENCODE_JPEG_BASELINE, .width = 3840, .height = 2160,
+        .pitch = 3840, .jpeg_quality = 50,
+    };
+    cache_case = true;
+    cache_w = 3840;
+    cache_h = 2160;
+    cache_stride = 3840;
+    cache_uv = UHD_UV;
+    cache_y_offset = 0;
+    cache_level = VENC_H264Level51;
+    cache_bitrate = 8000000;
+    cache_uhd = true;
+    exercise_prepared_mapping(&avc, "imported UHD H.264");
+    /* JPEG has no H.264 UHD VBV setup, while its cache layout is the same. */
+    cache_uhd = false;
+    exercise_prepared_mapping(&jpeg, "imported UHD JPEG");
+    const struct cc_encode_config hevc = {
+        .profile = CC_ENCODE_HEVC_MAIN, .width = 1920, .height = 1080, .pitch = 1920,
+        .fps = 30, .gop = 30, .bitrate = 1000000, .level = 120,
+    };
+    cache_w = cache_stride = 1920;
+    cache_h = 1080;
+    cache_uv = 1920 * 1088;
+    exercise_prepared_mapping(&hevc, "owned 1080p HEVC");
+    cache_case = false;
+}
+
 int main(void)
 {
     uhd_config_and_layout();
+    owned_uhd_iova_cache();
+    owned_non_uhd_iova_cache();
+    owned_prepared_submit_holds_once();
+    external_prepared_submit_holds_once();
+    imported_prepared_submit_reuses_surface_mapping();
+    prepared_submit_reuses_surface_mapping();
     struct cc_encode_config cfg = {
         .profile = CC_ENCODE_H264_HIGH, .width = 96, .height = 48, .pitch = 128,
         .fps = 30000, .fps_den = 1001, .gop = 30, .bitrate = 1000000,
@@ -469,7 +1040,9 @@ int main(void)
     assert(cc_encode_available(CC_ENCODE_H264_HIGH) == 1);
     assert(cc_encode_available(CC_ENCODE_HEVC_MAIN) == 1);
     assert(cc_encode_available(CC_ENCODE_JPEG_BASELINE) == 1);
-    assert(cc_encode_available(CC_ENCODE_H264_MAIN) == 0);
+    assert(cc_encode_available(CC_ENCODE_H264_BASELINE) == 1);
+    assert(cc_encode_available(CC_ENCODE_H264_CONSTRAINED_BASELINE) == 1);
+    assert(cc_encode_available(CC_ENCODE_H264_MAIN) == 1);
     assert(phase == NONE);
     heap_access = false;
 

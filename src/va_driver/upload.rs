@@ -401,6 +401,11 @@ mod tests {
         unreachable!("fixture has no vendor encoder")
     }
 
+    #[export_name = "VideoEncoderFreeVeIommuAddr"]
+    extern "C" fn unexpected_encoder_free_iova(_: *mut c_void, _: *mut c_void) {
+        unreachable!("fixture has no vendor encoder mapping")
+    }
+
     #[export_name = "DestroyVideoDecoder"]
     extern "C" fn unexpected_decoder_destroy(_: *mut c_void) {
         unreachable!("fixture has no vendor decoder")

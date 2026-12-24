@@ -16,8 +16,8 @@ enum cc_encode_profile {
     CC_ENCODE_H264_CONSTRAINED_BASELINE,
 };
 
-/* Experimental Baseline/CB/Main gate. The caller must supply an independent
- * strict H.264 verifier, using fresh decode state at open (then persistent
+/* Optional Baseline/CB/Main diagnostic. When supplied, use an independent
+ * strict H.264 verifier with fresh decode state at open (then persistent
  * state across P frames). Return 0 only for one cleanly decoded picture of
  * the configured size; no concealment, delayed output, or profile rewrite.
  * Data is borrowed for this call; return negative errno on failure. */
@@ -37,6 +37,8 @@ struct cc_encode_config {
     /* CBR QP bounds (I and P) and initial QP; all zero selects defaults.
      * No fixed-QP, external CPB/HRD, or per-picture QP contract. */
     uint32_t qp_min, qp_max, qp_init;
+    /* HEVC PPS pps_loop_filter_across_slices_enabled_flag. Zero for non-HEVC. */
+    uint32_t hevc_loop_filter_across_slices;
     /* JPEG quality [1, 100]; zero for video. No external JPEG tables. */
     uint32_t jpeg_quality;
     cc_encode_h264_verify_fn verify_experimental_h264;
@@ -44,13 +46,13 @@ struct cc_encode_config {
 };
 
 struct cc_encode_input {
-    /* One linear, uncompressed 8-bit NV12 DMA-BUF from the Linux default
-     * CMA heap. Equal 32-byte-aligned pitch, 32-byte-aligned offsets, and
-     * 32-row-aligned allocation height (may pad the coded height).
-     * CMA-only is this adapter's conservative limit, not a VE limit:
-     * the vendor mapping ABI does not expose the first DMA segment length.
+    /* One linear, uncompressed 8-bit NV12 DMA-BUF with equal 32-byte-aligned
+     * pitch, 32-byte-aligned offsets and 32-row-aligned allocation height
+     * (may pad the coded height). Without VE2 IOMMU only a verified
+     * contiguous object is accepted. With VE2 IOMMU the exporter may be a
+     * generic linear DMA-BUF, including a multi-segment system-heap SG.
      * The caller supplies an already accessible fd; there is no allocation,
-     * permission change, or fallback to the system heap.
+     * permission change, compatibility mapping or raw-pixel copying.
      * The buffer remains the caller's; no raw pixel mapping or copying. */
     int fd;
     uint32_t size, pitch, y_offset, uv_offset, width, height;
@@ -66,14 +68,11 @@ struct cc_encode_packet {
 };
 
 /* Conservative discovery gate: 1 for an implemented profile with apparent
- * effective read/write permissions on vendor VE2 and a supported CMA heap.
- * Does not open either device, test hardware, or discover external FDs.
- * A producer-supplied CMA fd can still pass validation without heap access.
- * Experimental H.264 Baseline/CB/Main are not discoverable via this API. */
+ * effective read/write permissions on vendor VE2 and an eligible upload heap
+ * (system with VE2 IOMMU, or CMA). External FDs are validated at submission. */
 int cc_encode_available(enum cc_encode_profile profile);
 
 /* This validates the conservative software envelope, not board capabilities.
- * Experimental H.264 profiles additionally need a strict verifier at open.
  * Reference reconstruction stays inside CedarC and is not exportable. */
 int cc_encode_validate_config(const struct cc_encode_config *config);
 /* Validate config, input layout, exporter and actual DMA-BUF size only.

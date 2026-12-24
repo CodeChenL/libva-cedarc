@@ -9,6 +9,7 @@ use super::{
 use crate::va_abi::*;
 use std::alloc::{alloc, dealloc, Layout};
 use std::ffi::c_void;
+use std::io::Write;
 use std::mem::{size_of, MaybeUninit};
 use std::ptr::{self, addr_of, addr_of_mut};
 
@@ -329,7 +330,14 @@ impl Encoder {
         0
     }
 
-    fn finish(&mut self, r: &mut cc_va_enc_request, pic: &Picture, slice: &Slice) -> VAStatus {
+    fn finish(
+        &mut self,
+        r: &mut cc_va_enc_request,
+        pic: &Picture,
+        slice: &Slice,
+        input_width: u32,
+        input_height: u32,
+    ) -> VAStatus {
         if let Some(fps) = self.picture.fps {
             self.next.fps = fps;
         }
@@ -361,7 +369,12 @@ impl Encoder {
                         pic.hevc.as_ptr(),
                         slice.hevc.as_ptr(),
                     );
-                    validate_hevc(&req, &mut result)
+                    let status = validate_hevc(&req, &mut result);
+                    if status == 0 {
+                        r.config.hevc_loop_filter_across_slices =
+                            req.loop_filter_across_slices;
+                    }
+                    status
                 } else {
                     let req = project_h264(
                         self,
@@ -371,6 +384,14 @@ impl Encoder {
                     );
                     validate_h264(&req, &mut result)
                 };
+                if status == 0
+                    && self.profile == CC_ENCODE_HEVC_MAIN
+                    && (self.width, self.height) == (1920, 1088)
+                    && (input_width, input_height) == (1920, 1080)
+                {
+                    result.width = input_width;
+                    result.height = input_height;
+                }
                 apply_video(r, &result);
                 if status == 0 && experimental_h264(self.profile) {
                     r.config.verify_experimental_h264 = self.verify;
@@ -391,6 +412,21 @@ impl Encoder {
             let status = self.validate_rate(&mut r.config);
             if status != 0 {
                 return status;
+            }
+            if self.profile == CC_ENCODE_HEVC_MAIN {
+                r.config.qp_init = unsafe { (*pic.hevc.as_ptr()).pic_init_qp.into() };
+                if r.config.qp_min == 0 && r.config.qp_max == 0 {
+                    r.config.qp_min = 10;
+                    r.config.qp_max = 51;
+                } else if r.config.qp_max == 0 {
+                    r.config.qp_max = 51;
+                }
+                if r.config.qp_max > 51
+                    || r.config.qp_min >= r.config.qp_max
+                    || !(r.config.qp_min..=r.config.qp_max).contains(&r.config.qp_init)
+                {
+                    return UNSUPPORTED;
+                }
             }
             if self.config.fps != 0 && !same_video_config(&self.config, &r.config) {
                 return UNSUPPORTED;
@@ -480,6 +516,7 @@ fn same_video_config(a: &cc_encode_config, b: &cc_encode_config) -> bool {
         && a.qp_min == b.qp_min
         && a.qp_max == b.qp_max
         && a.qp_init == b.qp_init
+        && a.hevc_loop_filter_across_slices == b.hevc_loop_filter_across_slices
 }
 
 fn apply_video(r: &mut cc_va_enc_request, v: &VideoResult) {
@@ -633,10 +670,11 @@ unsafe extern "C" fn cc_va_enc_add(
     enc.error
 }
 
-#[no_mangle]
-unsafe extern "C" fn cc_va_enc_finish(
+unsafe fn finish_geometry(
     enc: *mut cc_va_enc,
     pitch: u32,
+    input_width: u32,
+    input_height: u32,
     r: *mut cc_va_enc_request,
 ) -> VAStatus {
     let Some(enc) = (unsafe { enc.cast::<Encoder>().as_mut() }) else {
@@ -669,8 +707,8 @@ unsafe extern "C" fn cc_va_enc_finish(
                 pitch,
                 y_offset: 0,
                 uv_offset: 0,
-                width: enc.width,
-                height: enc.height,
+                width: input_width,
+                height: input_height,
                 pts: 0,
                 force_key: false,
             },
@@ -679,8 +717,39 @@ unsafe extern "C" fn cc_va_enc_finish(
             reconstructed_surface: 0,
             coded_buf: 0,
         });
-        enc.finish(&mut *r, &pic, &slice)
+        enc.finish(&mut *r, &pic, &slice, input_width, input_height)
     }
+}
+
+#[no_mangle]
+unsafe extern "C" fn cc_va_enc_finish(
+    enc: *mut cc_va_enc,
+    pitch: u32,
+    r: *mut cc_va_enc_request,
+) -> VAStatus {
+    let Some(context) = (unsafe { enc.cast::<Encoder>().as_ref() }) else {
+        return INVALID_CONTEXT;
+    };
+    unsafe {
+        finish_geometry(
+            enc,
+            pitch,
+            context.width,
+            context.height,
+            r,
+        )
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn cc_va_enc_finish_geometry(
+    enc: *mut cc_va_enc,
+    pitch: u32,
+    input_width: u32,
+    input_height: u32,
+    r: *mut cc_va_enc_request,
+) -> VAStatus {
+    unsafe { finish_geometry(enc, pitch, input_width, input_height, r) }
 }
 
 #[no_mangle]
@@ -766,6 +835,9 @@ unsafe extern "C" fn cc_va_enc_validate_packet(
             &mut enc.pending_pps_id,
         ) != 0
         {
+            if enc.profile == CC_ENCODE_HEVC_MAIN {
+                trace_rejected_hevc_packet(packet);
+            }
             ENCODING_ERROR
         } else {
             0
@@ -773,6 +845,36 @@ unsafe extern "C" fn cc_va_enc_validate_packet(
     };
     enc.packet_valid = status == 0;
     status
+}
+
+unsafe fn trace_rejected_hevc_packet(packet: *const cc_encode_packet) {
+    use std::sync::OnceLock;
+
+    static ONCE: OnceLock<()> = OnceLock::new();
+    if std::env::var_os("LIBVA_CEDARC_HEVC_PACKET_TRACE").as_deref()
+        != Some(std::ffi::OsStr::new("1"))
+    {
+        return;
+    }
+    ONCE.get_or_init(|| {
+        if packet.is_null() || unsafe { (*packet).data.is_null() } {
+            return;
+        }
+        let size = unsafe { (*packet).size };
+        if size == 0 || size > 1024 * 1024 {
+            log!("cedarc: rejected HEVC packet size={size} is not traceable");
+            return;
+        }
+        let data = unsafe { std::slice::from_raw_parts((*packet).data, size) };
+        let mut stderr = std::io::stderr().lock();
+        let _ = writeln!(stderr, "cedarc: rejected HEVC packet size={size} hex:");
+        for chunk in data.chunks(64) {
+            for byte in chunk {
+                let _ = write!(stderr, "{byte:02x}");
+            }
+            let _ = writeln!(stderr);
+        }
+    });
 }
 
 unsafe fn project_h264_ref(p: *const VAPictureH264, active: bool) -> VideoRef {
@@ -856,7 +958,6 @@ unsafe fn project_h264(
                 current: project_h264_ref(addr_of!((*p).CurrPic), true),
             },
             profile: enc.profile,
-            verifier: u32::from(enc.verify.is_some()),
             fps: enc.next.fps,
             sps_id: (*q).seq_parameter_set_id.into(),
             pps_sps_id: (*p).seq_parameter_set_id.into(),

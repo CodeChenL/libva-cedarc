@@ -82,7 +82,6 @@ impl Video {
 struct H264Request {
     common: Video,
     profile: u32,
-    verifier: u32,
     fps: u32,
     sps_id: u32,
     pps_sps_id: u32,
@@ -158,6 +157,44 @@ struct VideoResult {
 
 fn any_option(options: &[u32]) -> bool {
     options.iter().any(|&value| value != 0)
+}
+
+// project_hevc() option slots this encoder fixes at one.
+const SEQ_STRONG_INTRA_SMOOTHING: usize = 6;
+const SEQ_SPS_TEMPORAL_MVP: usize = 11;
+const PIC_DIFF_CU_QP_DELTA_DEPTH: usize = 4;
+const SLICE_TEMPORAL_MVP: usize = 9;
+
+fn hevc_seq_options_supported(options: &[u32]) -> bool {
+    options.iter().enumerate().all(|(index, &value)| {
+        if index == SEQ_STRONG_INTRA_SMOOTHING {
+            value <= 1
+        } else if index == SEQ_SPS_TEMPORAL_MVP {
+            value == 1
+        } else {
+            value == 0
+        }
+    })
+}
+
+fn hevc_pic_options_supported(options: &[u32]) -> bool {
+    options.iter().enumerate().all(|(index, &value)| {
+        if index == PIC_DIFF_CU_QP_DELTA_DEPTH {
+            matches!(value, 1 | 2)
+        } else {
+            value == 0
+        }
+    })
+}
+
+fn hevc_slice_options_supported(options: &[u32]) -> bool {
+    options.iter().enumerate().all(|(index, &value)| {
+        if index == SLICE_TEMPORAL_MVP {
+            value <= 1
+        } else {
+            value == 0
+        }
+    })
 }
 
 fn video_ref_lists(
@@ -240,10 +277,10 @@ fn validate_h264(r: &H264Request, out: &mut VideoResult) -> c_int {
         }
     }
 
-    let (cabac, transform8, experimental) = match r.profile {
-        2 => (1, 1, false),    // High
-        1 => (1, 0, true),     // Main
-        0 | 5 => (0, 0, true), // Baseline / Constrained Baseline
+    let (cabac, transform8) = match r.profile {
+        2 => (1, 1),    // High
+        1 => (1, 0),    // Main
+        0 | 5 => (0, 0), // Baseline / Constrained Baseline
         _ => return ATTR_NOT_SUPPORTED,
     };
     if v.current.flags != 0
@@ -261,10 +298,66 @@ fn validate_h264(r: &H264Request, out: &mut VideoResult) -> c_int {
         return ATTR_NOT_SUPPORTED;
     }
     v.apply(out);
-    if experimental && r.verifier == 0 {
-        return ATTR_NOT_SUPPORTED;
-    }
     0
+}
+
+fn warn_hevc_substitutions(r: &HevcRequest) {
+    let smoothing = r.seq_options[SEQ_STRONG_INTRA_SMOOTHING];
+    let qp = r.common.pic_qp;
+    let depth = r.pic_options[PIC_DIFF_CU_QP_DELTA_DEPTH];
+    if (smoothing, qp, depth) == (1, 26, 1) {
+        return;
+    }
+    static WARNING: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    WARNING.get_or_init(|| {
+        log!(
+            "cedarc: HEVC SDK substitutions: strong_intra_smoothing {smoothing}->1, \
+             pic_init_qp {qp}->26, diff_cu_qp_delta_depth {depth}->1"
+        );
+    });
+}
+
+fn trace_hevc_rejection(r: &HevcRequest) {
+    if std::env::var_os("LIBVA_CEDARC_HEVC_VALIDATE_TRACE").as_deref()
+        != Some(std::ffi::OsStr::new("1"))
+    {
+        return;
+    }
+    let v = &r.common;
+    log!(
+        "cedarc: HEVC request rejected: size={}x{} seq={}x{} idr={} nal={} \
+         slice={} reference={} current_flags={} collocated={} qp={} \
+         amp={} sao={} min_cb={} cb_delta={} min_tb={} tb_delta={} \
+         td={}/{} cu_qp={} loop={} hier={} merge={} last={} \
+         seq_opts={:?} pic_opts={:?} slice_opts={:?}",
+        v.width,
+        v.height,
+        v.seq_width,
+        v.seq_height,
+        v.idr,
+        r.nal_type,
+        v.slice_type,
+        v.reference,
+        v.current.flags,
+        r.collocated_idx,
+        v.pic_qp,
+        r.amp,
+        r.sao,
+        r.min_cb_log2_minus3,
+        r.cb_log2_delta,
+        r.min_tb_log2_minus2,
+        r.tb_log2_delta,
+        r.transform_depth_inter,
+        r.transform_depth_intra,
+        r.cu_qp_delta,
+        r.loop_filter_across_slices,
+        r.hierarchical_level_plus1,
+        r.merge_candidates,
+        r.last_slice,
+        r.seq_options,
+        r.pic_options,
+        r.slice_options,
+    );
 }
 
 fn validate_hevc(r: &HevcRequest, out: &mut VideoResult) -> c_int {
@@ -282,17 +375,18 @@ fn validate_hevc(r: &HevcRequest, out: &mut VideoResult) -> c_int {
         || v.seq_height != v.height
         || r.profile_idc != 1
         || v.chroma != 1
-        || any_option(&r.seq_options)
-        || r.amp == 0
-        || r.sao != 0
+        || !hevc_seq_options_supported(&r.seq_options)
+        || r.amp != 0
+        || r.sao != 1
         || r.min_cb_log2_minus3 != 0
         || r.cb_log2_delta != 2
         || r.min_tb_log2_minus2 != 0
         || r.tb_log2_delta != 3
-        || r.transform_depth_inter != 3
-        || r.transform_depth_intra != 3
+        || r.transform_depth_inter != 1
+        || r.transform_depth_intra != 1
         || !v.supports_gop()
     {
+        trace_hevc_rejection(r);
         return ATTR_NOT_SUPPORTED;
     }
     if r.coding_type != if idr { 1 } else { 2 }
@@ -304,21 +398,22 @@ fn validate_hevc(r: &HevcRequest, out: &mut VideoResult) -> c_int {
         }
         || v.current.flags != 0
         || v.reference == 0
-        || r.collocated_idx != 0xff
+        || !matches!(r.collocated_idx, 0 | 0xff)
         || r.cu_qp_delta == 0
-        || r.loop_filter_across_slices == 0
         || r.hierarchical_level_plus1 > 1
         || v.pps_id != 0
-        || v.pic_qp != 26
+        || !matches!(v.pic_qp, 26 | 30)
         || r.merge_candidates != 5
-        || any_option(&r.pic_options)
-        || any_option(&r.slice_options)
+        || !hevc_pic_options_supported(&r.pic_options)
+        || !hevc_slice_options_supported(&r.slice_options)
         || r.sao_luma != r.sao
         || r.sao_chroma != r.sao
         || !video_ref_lists(idr, 16, &r.refs, &r.l0, &r.l1, out)
     {
+        trace_hevc_rejection(r);
         return ATTR_NOT_SUPPORTED;
     }
+    warn_hevc_substitutions(r);
     v.apply(out);
     0
 }
@@ -494,6 +589,33 @@ struct Huffman {
     ac_values: [u8; 162],
 }
 
+/// Index of the next 0xff at or after `from`, or None. Word-at-a-time scan:
+/// XOR with 0xff.. turns 0xff bytes into zero bytes, and the lowest set bit of
+/// the has-zero-byte mask is the first match in address order.
+#[inline]
+fn find_stuffed_marker(buf: &[u8], from: usize) -> Option<usize> {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    let mut i = from;
+    while i + 8 <= buf.len() {
+        let mut word = [0u8; 8];
+        word.copy_from_slice(&buf[i..i + 8]);
+        let x = u64::from_le_bytes(word) ^ (LO * 0xff);
+        let mask = x.wrapping_sub(LO) & !x & HI;
+        if mask != 0 {
+            return Some(i + (mask.trailing_zeros() / 8) as usize);
+        }
+        i += 8;
+    }
+    while i < buf.len() {
+        if buf[i] == 0xff {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
 fn jpeg_packet(
     data: &[u8],
     width: u32,
@@ -593,13 +715,19 @@ fn jpeg_packet(
                 if !sof || dqt != 3 || dht != 15 || table != [3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0] {
                     return ATTR_NOT_SUPPORTED;
                 }
-                let mut entropy = body[len..].iter().copied();
-                if entropy.len() == 0 {
+                // Every 0xff in the entropy data must be followed by a stuffed
+                // 0x00; the stuffed byte is consumed either way. Scanning for
+                // the next 0xff a word at a time keeps the check off the
+                // per-byte path for these multi-megabyte payloads.
+                let entropy = &body[len..];
+                if entropy.is_empty() {
                     break;
                 }
-                while let Some(byte) = entropy.next() {
-                    if byte == 0xff && entropy.next() != Some(0) {
-                        return ENCODING_ERROR;
+                let mut from = 0;
+                while let Some(at) = find_stuffed_marker(entropy, from) {
+                    match entropy.get(at + 1) {
+                        Some(0) => from = at + 2,
+                        _ => return ENCODING_ERROR,
                     }
                 }
                 return 0;

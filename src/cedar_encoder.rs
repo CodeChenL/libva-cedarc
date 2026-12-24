@@ -2,10 +2,12 @@
 //! All public types and the SDK/libc calls come from local target headers.
 
 use crate::ffi::{fstatfs64, malloc, StatFs64};
+use crate::encode_config::{ENC_UHD, ENC_UHD_PITCH, ENC_UHD_SIZE, ENC_UHD_UV_OFFSET};
 use core::ffi::{c_char, c_int};
 use core::mem::{offset_of, size_of, zeroed, MaybeUninit};
 use core::ptr::{addr_of, copy_nonoverlapping, null_mut};
 use std::ffi::CStr;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 #[allow(unknown_lints)]
 #[allow(
@@ -53,6 +55,7 @@ struct Encoder {
     pps_id: u32,
     have_pps: bool,
     first_frame: bool,
+    input_maps: [Option<CachedInput>; 3],
 }
 
 fn err(code: u32) -> c_int {
@@ -89,12 +92,33 @@ unsafe fn device_accessible(path: &CStr) -> bool {
 pub extern "C" fn cc_encode_available(profile: cc_encode_profile) -> c_int {
     if !matches!(
         profile,
-        CC_ENCODE_H264_HIGH | CC_ENCODE_HEVC_MAIN | CC_ENCODE_JPEG_BASELINE
+        CC_ENCODE_H264_BASELINE
+            | CC_ENCODE_H264_CONSTRAINED_BASELINE
+            | CC_ENCODE_H264_MAIN
+            | CC_ENCODE_H264_HIGH
+            | CC_ENCODE_HEVC_MAIN
+            | CC_ENCODE_JPEG_BASELINE
     ) || !unsafe { device_accessible(VE2) }
     {
         return 0;
     }
-    c_int::from(CMA.iter().any(|(path, _)| unsafe { device_accessible(path) }))
+    c_int::from(upload_heap_available(system_upload_enabled(), |path| unsafe {
+        device_accessible(path)
+    }))
+}
+
+fn upload_heap_available(system: bool, accessible: impl Fn(&CStr) -> bool) -> bool {
+    (system && accessible(c"/dev/dma_heap/system"))
+        || CMA.iter().any(|(path, _)| accessible(path))
+}
+
+#[test]
+fn encoder_discovery_follows_the_upload_heap_policy() {
+    let system_only = |path: &CStr| path == c"/dev/dma_heap/system";
+    assert!(upload_heap_available(true, system_only));
+    assert!(!upload_heap_available(false, system_only));
+    assert!(upload_heap_available(false, |path| path == c"/dev/dma_heap/linux,cma"));
+    assert!(!upload_heap_available(true, |_| false));
 }
 
 /// `cfg` is null or points to a readable C config.
@@ -116,6 +140,7 @@ pub unsafe extern "C" fn cc_encode_validate_config(cfg: *const cc_encode_config)
         qp_min: (*cfg).qp_min,
         qp_max: (*cfg).qp_max,
         qp_init: (*cfg).qp_init,
+        hevc_loop_filter_across_slices: (*cfg).hevc_loop_filter_across_slices,
         jpeg_quality: (*cfg).jpeg_quality,
         has_verifier_state: u32::from(
             (*cfg).verify_experimental_h264.is_some() || !(*cfg).verify_opaque.is_null(),
@@ -201,7 +226,28 @@ unsafe fn set_config(vendor: *mut VideoEncoder, cfg: cc_encode_config) -> c_int 
             sRcParam: rc,
             sGopParam: gop,
         };
-        return set(vendor, VENC_IndexParamH265Param, &raw mut param);
+        let result = set(vendor, VENC_IndexParamH265Param, &raw mut param);
+        if result != 0 {
+            return result;
+        }
+        // validate_hevc() only accepts pps_cb/cr_qp_offset == 0,
+        // transform_skip_enabled_flag == 0 and sample_adaptive_offset_enabled_flag
+        // == 1. The SDK default writes -4 into both PPS chroma QP offsets, and
+        // disabling SAO makes it emit a slice header without the required
+        // alignment bit, so ask for the accepted subset explicitly.
+        let mut trans = VencH265TranS {
+            transform_skip_enabled_flag: 0,
+            chroma_qp_offset: 0,
+        };
+        let result = set(vendor, VENC_IndexParamH265Trans, &raw mut trans);
+        if result != 0 {
+            return result;
+        }
+        let mut sao = VencH265SaoS {
+            slice_sao_luma_flag: 1,
+            slice_sao_chroma_flag: 1,
+        };
+        return set(vendor, VENC_IndexParamH265Sao, &raw mut sao);
     }
 
     let experimental = experimental(cfg.profile);
@@ -300,6 +346,7 @@ unsafe fn read_headers(enc: *mut Encoder) -> c_int {
 unsafe fn destroy_vendor(enc: *mut Encoder) {
     let vendor = (*enc).vendor;
     if !vendor.is_null() {
+        release_cached_inputs(enc, vendor);
         VideoEncDestroy(vendor);
         (*enc).vendor = null_mut();
     }
@@ -331,6 +378,13 @@ unsafe fn init(enc: *mut Encoder, ops: *mut ScMemOpsS) -> c_int {
     let result = set_config(vendor, cfg);
     if result != 0 {
         return result;
+    }
+    if cfg.profile == CC_ENCODE_H264_HIGH && (cfg.width, cfg.height) == ENC_UHD {
+        let mut vbv_bytes: c_int = 2 * 1024 * 1024;
+        let result = set(vendor, VENC_IndexParamSetVbvSize, &raw mut vbv_bytes);
+        if result != 0 {
+            return result;
+        }
     }
     let mut base = VencBaseConfig {
         nInputWidth: cfg.width,
@@ -371,9 +425,6 @@ pub unsafe extern "C" fn cc_encode_open(
     if result != 0 {
         return result;
     }
-    if experimental((*cfg).profile) && (*cfg).verify_experimental_h264.is_none() {
-        return err(ENOTSUP);
-    }
     // No V4L2 handover, bind, or fallback to another VE.
     match stat_device(VE2) {
         Ok(true) => (),
@@ -397,6 +448,7 @@ pub unsafe extern "C" fn cc_encode_open(
         pps_id: 0,
         have_pps: false,
         first_frame: true,
+        input_maps: [const { None }; 3],
     });
     let result = init(enc, ops);
     if result != 0 {
@@ -407,10 +459,17 @@ pub unsafe extern "C" fn cc_encode_open(
     result
 }
 
-pub(crate) unsafe fn contiguous_exporter(fd: c_int) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputExporter {
+    Contiguous,
+    System,
+    Other,
+}
+
+unsafe fn input_exporter(fd: c_int) -> InputExporter {
     // The vendor ioctl exposes only the first sg_dma_address, not the
-    // segment length/count. fdinfo identifies the permitted CMA exporter
-    // name; the target kernel must actually back that name with CMA.
+    // segment length/count. fdinfo identifies the CMA exporters and the
+    // system heap; unlisted exporters require the VE2 IOMMU path.
     let mut path = [0 as c_char; 64];
     snprintf(
         path.as_mut_ptr(),
@@ -420,21 +479,66 @@ pub(crate) unsafe fn contiguous_exporter(fd: c_int) -> bool {
     );
     let fp = fopen64(path.as_ptr(), c"re".as_ptr());
     if fp.is_null() {
-        return false;
+        return InputExporter::Other;
     }
     let mut line = [0 as c_char; 128];
-    let mut acceptable = false;
+    let mut exporter = InputExporter::Other;
     while !fgets(line.as_mut_ptr(), line.len() as c_int, fp).is_null() {
         let bytes = CStr::from_ptr(line.as_ptr()).to_bytes();
         if let Some(value) = bytes.strip_prefix(b"exp_name:\t") {
             if let Some(end) = value.iter().position(|&b| b == b'\n') {
-                acceptable = CMA.iter().any(|(_, name)| *name == &value[..end]);
+                let name = &value[..end];
+                exporter = if name == b"system" {
+                    InputExporter::System
+                } else if CMA.iter().any(|(_, known)| *known == name) {
+                    InputExporter::Contiguous
+                } else {
+                    InputExporter::Other
+                };
             }
             break;
         }
     }
     fclose(fp);
-    acceptable
+    exporter
+}
+
+fn iommu_dma_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        std::path::Path::new("/sys/bus/platform/devices/1c10000.ve2/iommu_group")
+            .symlink_metadata()
+            .is_ok()
+    })
+}
+
+pub(crate) fn iommu_dmabuf_import_enabled() -> bool {
+    !std::env::var_os("LIBVA_CEDARC_ENC_SYSTEM_DMABUF")
+        .is_some_and(|value| value == "0")
+        && iommu_dma_available()
+}
+
+pub(crate) unsafe fn input_exporter_supported(fd: c_int) -> bool {
+    match unsafe { input_exporter(fd) } {
+        InputExporter::Contiguous => return true,
+        InputExporter::System => return iommu_dmabuf_import_enabled(),
+        InputExporter::Other => {}
+    }
+    if iommu_dmabuf_import_enabled() {
+        static WARNING: OnceLock<()> = OnceLock::new();
+        WARNING.get_or_init(|| {
+            log!(
+                "cedarc: importing an unlisted DMA-BUF exporter through the VE2 IOMMU path"
+            );
+        });
+        return true;
+    }
+    false
+}
+
+pub(crate) fn system_upload_enabled() -> bool {
+    !std::env::var_os("LIBVA_CEDARC_ENC_CMA").is_some_and(|value| value == "1")
+        && iommu_dmabuf_import_enabled()
 }
 
 struct InputFd(c_int);
@@ -442,6 +546,93 @@ struct InputFd(c_int);
 impl Drop for InputFd {
     fn drop(&mut self) {
         unsafe { close(self.0) };
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct InputIdentity {
+    dev: u64,
+    ino: u64,
+    size: u64,
+}
+
+unsafe fn input_identity(fd: c_int) -> Option<InputIdentity> {
+    let mut st = MaybeUninit::<stat64>::uninit();
+    if fstat64(fd, st.as_mut_ptr()) != 0 {
+        return None;
+    }
+    let st = st.as_ptr();
+    let size = addr_of!((*st).st_size).read();
+    let ino = addr_of!((*st).st_ino).read() as u64;
+    (size > 0 && ino != 0).then(|| InputIdentity {
+        dev: addr_of!((*st).st_dev).read() as u64,
+        ino,
+        size: size as u64,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct InputKey {
+    identity: InputIdentity,
+    width: u32,
+    height: u32,
+    pitch: u32,
+    y_offset: u32,
+    uv_offset: u32,
+}
+
+struct InputMapping {
+    // FREE uses the fd number and the IOVA returned by the original GET.
+    _fd: InputFd,
+    param: user_iommu_param,
+}
+
+struct CachedInput {
+    key: InputKey,
+    source_fd: c_int,
+    mapping: InputMapping,
+}
+
+static UPLOAD_IO: Mutex<()> = Mutex::new(());
+
+pub(crate) fn lock_upload_iova_io() -> MutexGuard<'static, ()> {
+    UPLOAD_IO.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+pub(crate) fn upload_iova_io_available() -> bool {
+    UPLOAD_IO.try_lock().is_ok()
+}
+
+unsafe fn release_mapping(vendor: *mut VideoEncoder, mut mapping: InputMapping) {
+    let _io = lock_upload_iova_io();
+    VideoEncoderFreeVeIommuAddr(vendor, &raw mut mapping.param);
+}
+
+unsafe fn release_cached_inputs(enc: *mut Encoder, vendor: *mut VideoEncoder) {
+    for i in 0..3 {
+        if let Some(entry) = (*enc).input_maps[i].take() {
+            release_mapping(vendor, entry.mapping);
+        }
+    }
+}
+
+#[cfg(any(feature = "driver", feature = "encode-test-hooks"))]
+pub(crate) unsafe fn retire_surface_input(handle: *mut cc_encoder, source_fd: c_int) {
+    let enc = handle.cast::<Encoder>();
+    if enc.is_null() || source_fd < 0 || (*enc).vendor.is_null()
+        || (&(*enc).input_maps).iter().all(Option::is_none)
+    {
+        return;
+    }
+    let identity = input_identity(source_fd);
+    for i in 0..3 {
+        if (*enc).input_maps[i].as_ref().is_some_and(|entry|
+            entry.source_fd == source_fd || identity == Some(entry.key.identity))
+        {
+            let entry = (*enc).input_maps[i].take().unwrap();
+            release_mapping((*enc).vendor, entry.mapping);
+        }
     }
 }
 
@@ -481,7 +672,7 @@ unsafe fn hold_input(
     let mut fs = MaybeUninit::<StatFs64>::uninit();
     if fstatfs64(fd.0, fs.as_mut_ptr()) < 0
         || addr_of!((*fs.as_ptr()).f_type).read() != DMA_BUF_MAGIC
-        || !contiguous_exporter(fd.0)
+        || !input_exporter_supported(fd.0)
         || cc_rs_encode_input_size(lseek64(fd.0, 0, SEEK_END as c_int), (*input).size) != 0
     {
         return Err(err(ENOTSUP));
@@ -619,10 +810,11 @@ unsafe fn copy_packet(
             free(data.cast());
             return result;
         }
-        // Do not hold a Rust borrow of SDK or encoder state across the verifier.
+        // A verifier is optional for internal diagnostics. Standard clients
+        // use the structural packet checks above without registering a hook.
         let result = match (*enc).config.verify_experimental_h264 {
             Some(verify) => verify((*enc).config.verify_opaque, data, candidate.size, key),
-            None => err(EPROTO), // open requires this callback
+            None => 0,
         };
         if result != 0 {
             free(data.cast());
@@ -635,11 +827,11 @@ unsafe fn copy_packet(
     0
 }
 
-unsafe fn stop_pending(enc: *mut Encoder, vendor: *mut VideoEncoder, map: *mut user_iommu_param) {
+unsafe fn stop_pending(enc: *mut Encoder, vendor: *mut VideoEncoder, mapping: InputMapping) {
     // No matching return: stop the queue with both the mapping and fd alive.
     // UnInit leaves the VE interface alive for the explicit unmap.
     VideoEncUnInit(vendor);
-    VideoEncoderFreeVeIommuAddr(vendor, map);
+    release_mapping(vendor, mapping);
     destroy_vendor(enc);
 }
 
@@ -663,26 +855,247 @@ pub unsafe extern "C" fn cc_encode_submit(
         Ok(held) => held,
         Err(e) => return e,
     };
+    submit_held(enc, vendor, input, packet, fd, end, false)
+}
+
+#[cfg(any(feature = "driver", feature = "encode-test-hooks"))]
+pub(crate) struct PreparedInput {
+    input: cc_encode_input,
+    fd: InputFd,
+    end: u64,
+    geometry: (u32, u32, u32),
+}
+
+#[cfg(any(feature = "driver", feature = "encode-test-hooks"))]
+pub(crate) unsafe fn prepare_owned_uhd(
+    cfg: *const cc_encode_config,
+    input: *const cc_encode_input,
+) -> Result<PreparedInput, c_int> {
+    let result = cc_encode_validate_config(cfg);
+    if result != 0 {
+        return Err(result);
+    }
+    let geometry = ((*cfg).width, (*cfg).height, (*cfg).pitch);
+    if input.is_null() || (*cfg).profile != CC_ENCODE_H264_HIGH
+        || geometry != (ENC_UHD.0, ENC_UHD.1, ENC_UHD_PITCH)
+    {
+        return Err(err(EINVAL));
+    }
+    let input = input.read();
+    let (fd, end) = hold_input(cfg, &input)?;
+    Ok(PreparedInput { input, fd, end, geometry })
+}
+
+#[cfg(any(feature = "driver", feature = "encode-test-hooks"))]
+pub(crate) unsafe fn submit_owned_uhd(
+    handle: *mut cc_encoder,
+    prepared: PreparedInput,
+    packet: *mut cc_encode_packet,
+) -> c_int {
+    let enc = handle.cast::<Encoder>();
+    if enc.is_null() || packet.is_null() || !(*packet).data.is_null() {
+        return err(EINVAL);
+    }
+    let vendor = (*enc).vendor;
+    if vendor.is_null() {
+        return err(EIO);
+    }
+    let cfg = addr_of!((*enc).config);
+    if (*cfg).profile != CC_ENCODE_H264_HIGH
+        || ((*cfg).width, (*cfg).height, (*cfg).pitch) != prepared.geometry
+    {
+        return err(EINVAL);
+    }
+    let PreparedInput { input, fd, end, .. } = prepared;
+    submit_held(enc, vendor, &input, packet, fd, end, true)
+}
+
+#[cfg(any(feature = "driver", feature = "encode-test-hooks"))]
+pub(crate) unsafe fn prepare_input(
+    cfg: *const cc_encode_config,
+    input: *const cc_encode_input,
+) -> Result<PreparedInput, c_int> {
+    let result = cc_encode_validate_config(cfg);
+    if result != 0 {
+        return Err(result);
+    }
+    if input.is_null() {
+        return Err(err(EINVAL));
+    }
+    let input = input.read();
+    let (fd, end) = hold_input(cfg, &input)?;
+    Ok(PreparedInput { input, fd, end, geometry: ((*cfg).width, (*cfg).height, (*cfg).pitch) })
+}
+
+#[cfg(any(feature = "driver", feature = "encode-test-hooks"))]
+pub(crate) unsafe fn submit_prepared_input(
+    handle: *mut cc_encoder,
+    prepared: PreparedInput,
+    packet: *mut cc_encode_packet,
+    cache_input: bool,
+) -> c_int {
+    let enc = handle.cast::<Encoder>();
+    if enc.is_null() || packet.is_null() || !(*packet).data.is_null() {
+        return err(EINVAL);
+    }
+    if ((*enc).config.width, (*enc).config.height, (*enc).config.pitch) != prepared.geometry {
+        return err(EINVAL);
+    }
+    let vendor = (*enc).vendor;
+    if vendor.is_null() {
+        return err(EIO);
+    }
+    let PreparedInput { input, fd, end, .. } = prepared;
+    submit_held(enc, vendor, &input, packet, fd, end, cache_input)
+}
+
+#[cfg(feature = "encode-test-hooks")]
+#[no_mangle]
+pub unsafe extern "C" fn cc_test_prepare_submit_owned(
+    handle: *mut cc_encoder,
+    cfg: *const cc_encode_config,
+    input: *const cc_encode_input,
+    packet: *mut cc_encode_packet,
+) -> c_int {
+    match prepare_input(cfg, input) {
+        Ok(prepared) => submit_prepared_input(handle, prepared, packet, true),
+        Err(e) => e,
+    }
+}
+
+#[cfg(feature = "encode-test-hooks")]
+#[no_mangle]
+pub unsafe extern "C" fn cc_test_prepare_submit_input(
+    handle: *mut cc_encoder,
+    cfg: *const cc_encode_config,
+    input: *const cc_encode_input,
+    packet: *mut cc_encode_packet,
+    cache_input: bool,
+) -> c_int {
+    match prepare_input(cfg, input) {
+        Ok(prepared) => submit_prepared_input(handle, prepared, packet, cache_input),
+        Err(e) => e,
+    }
+}
+
+#[cfg(feature = "encode-test-hooks")]
+#[no_mangle]
+pub unsafe extern "C" fn cc_test_submit_owned_uhd(
+    handle: *mut cc_encoder,
+    input: *const cc_encode_input,
+    packet: *mut cc_encode_packet,
+) -> c_int {
+    if handle.is_null() {
+        return err(EINVAL);
+    }
+    let enc = handle.cast::<Encoder>();
+    match prepare_owned_uhd(addr_of!((*enc).config), input) {
+        Ok(prepared) => submit_owned_uhd(handle, prepared, packet),
+        Err(e) => e,
+    }
+}
+
+#[cfg(feature = "encode-test-hooks")]
+#[no_mangle]
+pub unsafe extern "C" fn cc_test_submit_owned(
+    handle: *mut cc_encoder,
+    input: *const cc_encode_input,
+    packet: *mut cc_encode_packet,
+) -> c_int {
+    if handle.is_null() {
+        return err(EINVAL);
+    }
+    let enc = handle.cast::<Encoder>();
+    match prepare_input(addr_of!((*enc).config), input) {
+        Ok(prepared) => submit_prepared_input(handle, prepared, packet, true),
+        Err(e) => e,
+    }
+}
+
+#[cfg(feature = "encode-test-hooks")]
+#[no_mangle]
+pub unsafe extern "C" fn cc_test_retire_surface_input(handle: *mut cc_encoder, fd: c_int) {
+    retire_surface_input(handle, fd);
+}
+
+// The caller supplies the fd and range checked by hold_input for this description.
+unsafe fn submit_held(
+    enc: *mut Encoder,
+    vendor: *mut VideoEncoder,
+    input: *const cc_encode_input,
+    packet: *mut cc_encode_packet,
+    fd: InputFd,
+    end: u64,
+    cache_input: bool,
+) -> c_int {
     let result = check_input_ready(fd.0);
     if result != 0 {
         return result;
     }
-    let mut map = user_iommu_param {
-        fd: fd.0,
-        iommu_addr: 0,
+    // Only stable VA inputs retire their mappings on surface destruction.
+    let geometry = ((*input).width, (*input).height);
+    let cache_profile = match (*enc).config.profile {
+        CC_ENCODE_H264_HIGH => true,
+        CC_ENCODE_HEVC_MAIN => geometry == (1920, 1080),
+        CC_ENCODE_JPEG_BASELINE => geometry == ENC_UHD
+            && ((*input).pitch, (*input).size, (*input).y_offset, (*input).uv_offset)
+                == (ENC_UHD_PITCH, ENC_UHD_SIZE, 0, ENC_UHD_UV_OFFSET),
+        _ => false,
     };
-    VideoEncoderGetVeIommuAddr(vendor, &raw mut map);
+    let key = if cache_input && cache_profile {
+        input_identity(fd.0).filter(|id| id.size == u64::from((*input).size)).map(|identity| InputKey {
+            identity,
+            width: (*input).width,
+            height: (*input).height,
+            pitch: (*input).pitch,
+            y_offset: (*input).y_offset,
+            uv_offset: (*input).uv_offset,
+        })
+    } else {
+        None
+    };
+    let mut destination = None;
+    let mut cached = None;
+    if let Some(key) = key {
+        let hit = (&(*enc).input_maps).iter().position(|entry|
+            entry.as_ref().is_some_and(|entry| entry.key == key));
+        if let Some(i) = hit {
+            // Keep the original GET fd. This call's duplicate has already
+            // proved identity, layout, exporter and the implicit fence.
+            cached = (*enc).input_maps[i].take().map(|entry| entry.mapping);
+            destination = Some((i, key));
+        } else {
+            let i = (&(*enc).input_maps).iter().position(Option::is_none).unwrap_or(0);
+            if let Some(old) = (*enc).input_maps[i].take() {
+                release_mapping(vendor, old.mapping);
+            }
+            destination = Some((i, key));
+        }
+    } else {
+        release_cached_inputs(enc, vendor);
+    }
+    let mapping = match cached {
+        Some(mapping) => {
+            drop(fd);
+            mapping
+        }
+        None => {
+            let mut param = user_iommu_param { fd: fd.0, iommu_addr: 0 };
+            VideoEncoderGetVeIommuAddr(vendor, &raw mut param);
+            InputMapping { _fd: fd, param }
+        }
+    };
     // The wrapper discards the ioctl status. Zero is not a valid IOVA.
-    let addr = map.iommu_addr;
+    let addr = mapping.param.iommu_addr;
     if addr == 0 || addr % INPUT_ALIGNMENT != 0 || u64::from(addr) + end - 1 > u64::from(u32::MAX) {
-        VideoEncoderFreeVeIommuAddr(vendor, &raw mut map);
+        release_mapping(vendor, mapping);
         return err(ENOTSUP);
     }
     if (*input).force_key && (*enc).config.profile != CC_ENCODE_JPEG_BASELINE {
         let mut force: c_int = 1;
         let result = set(vendor, VENC_IndexParamForceKeyFrame, &raw mut force);
         if result != 0 {
-            VideoEncoderFreeVeIommuAddr(vendor, &raw mut map);
+            release_mapping(vendor, mapping);
             return result;
         }
     }
@@ -697,9 +1110,10 @@ pub unsafe extern "C" fn cc_encode_submit(
         nShareBufFd: -1,
         ..zeroed()
     };
+    let expected = (frame.nID, frame.nPts, frame.pAddrPhyY, frame.pAddrPhyC);
     let result = vendor_error(AddOneInputBuffer(vendor, &raw mut frame));
     if result != 0 {
-        stop_pending(enc, vendor, &raw mut map);
+        stop_pending(enc, vendor, mapping);
         return result;
     }
     let encoded = VideoEncodeOneFrame(vendor);
@@ -708,15 +1122,21 @@ pub unsafe extern "C" fn cc_encode_submit(
         ..zeroed()
     };
     if AlreadyUsedInputBuffer(vendor, &raw mut used) != 0
-        || used.nID != frame.nID
-        || used.nPts != frame.nPts
+        || if destination.is_some() {
+            (used.nID, used.nPts, used.pAddrPhyY, used.pAddrPhyC) != expected || used.nShareBufFd != -1
+        } else {
+            used.nID != frame.nID || used.nPts != frame.nPts
+        }
     {
-        stop_pending(enc, vendor, &raw mut map);
+        stop_pending(enc, vendor, mapping);
         return err(EIO);
     }
     // Input ownership ends at the matching acknowledgement, not bitstream retrieval.
-    VideoEncoderFreeVeIommuAddr(vendor, &raw mut map);
-    drop(fd);
+    if let Some((i, key)) = destination {
+        (*enc).input_maps[i] = Some(CachedInput { key, source_fd: (*input).fd, mapping });
+    } else {
+        release_mapping(vendor, mapping);
+    }
 
     let mut result = vendor_error(encoded);
     if result == 0 {

@@ -142,7 +142,7 @@ $(re_archive): Cargo.toml Cargo.lock $(wildcard src/*.rs) mk/check-codecs.mk $(R
 	host=$$($(RUSTC) -vV | sed -n 's/^host: //p'); test -n "$$host" && \
 		CC_CEDAR_ENCODER_BINDINGS="$(abspath $(re_abi))" CC_LIBVA_BINDINGS="$(abspath $(rc_va_abi))" \
 		RUSTC="$(RUSTC)" $(CARGO) build --manifest-path Cargo.toml \
-			--locked --offline --release --no-default-features --features 'cedar-encoder va-encode' \
+			--locked --offline --release --no-default-features --features 'encode-test-hooks va-encode' \
 			--target "$$host" --target-dir "$(RUST_CHECK_DIR)/encode/cargo" && \
 		cp "$(RUST_CHECK_DIR)/encode/cargo/$$host/release/libcedarc_va_rs.a" "$@"
 $(re_test_objs): $(RUST_CHECK_DIR)/encode/%.o: tests/%.c $(RUST_CHECK_DIR)/encode/.config mk/check-codecs.mk
@@ -151,7 +151,7 @@ $(RUST_CHECK_DIR)/encode/test_va_encode: $(RUST_CHECK_DIR)/encode/test_va_encode
 	$(HOSTCC) -Wl,--gc-sections -o "$@" $^ -lpthread -ldl -lm -lrt -lutil
 $(RUST_CHECK_DIR)/encode/test_cedar_encode: $(RUST_CHECK_DIR)/encode/test_cedar_encode.o \
 		$(re_archive)
-	$(HOSTCC) -Wl,--gc-sections,--wrap=stat64,--wrap=faccessat,--wrap=fstatfs64,--wrap=fopen64 \
+	$(HOSTCC) -Wl,--gc-sections,--wrap=stat64,--wrap=faccessat,--wrap=fstatfs64,--wrap=fopen64,--wrap=poll \
 		-o "$@" $^ -lpthread -ldl -lm -lrt -lutil
 .PHONY: rust-check-encode
 rust-check-encode: $(RUST_CHECK_DIR)/encode/test_va_encode $(RUST_CHECK_DIR)/encode/test_cedar_encode

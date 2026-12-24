@@ -8,6 +8,8 @@
 
 use core::ffi::c_uint;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+#[cfg(feature = "driver")]
+use std::sync::OnceLock;
 
 #[path = "surface_sys.rs"]
 mod sys;
@@ -137,9 +139,65 @@ pub(crate) fn upload_layout(width: u32, height: u32) -> Result<CcBacking, i32> {
     })
 }
 
-/// Allocate an independent CMA DMA-BUF for an explicit software upload.
+/// Describe a packed ARGB8888 staging object used between two G2D CSC passes.
+#[cfg(feature = "driver")]
+pub(crate) fn rgb_layout(width: u32, height: u32) -> Result<CcBacking, i32> {
+    if width == 0 || height == 0 {
+        return Err(INVALID_PARAMETER);
+    }
+    let row_bytes = (width as u64).checked_mul(4).ok_or(INVALID_PARAMETER)?;
+    let pitch = row_bytes
+        .checked_add(63)
+        .ok_or(INVALID_PARAMETER)?
+        & !63;
+    let bytes = pitch
+        .checked_mul(height as u64)
+        .ok_or(INVALID_PARAMETER)?;
+    let page = sys::page_size();
+    if page <= 0 || page as u64 > u32::MAX as u64 {
+        return Err(OPERATION_FAILED);
+    }
+    let size = bytes
+        .checked_add(page as u64 - 1)
+        .ok_or(INVALID_PARAMETER)?
+        / page as u64
+        * page as u64;
+    if pitch > u32::MAX as u64 || size > i32::MAX as u64 {
+        return Err(INVALID_PARAMETER);
+    }
+    Ok(CcBacking {
+        fd: -1,
+        size: size as u32,
+        pitch: pitch as u32,
+        uv_offset: 0,
+        width,
+        height,
+    })
+}
+
+/// Allocate an independent upload DMA-BUF.
+///
+/// The default system path requires the VE2 IOMMU domain. Without it, retain
+/// the already verified CMA allocation.
 #[cfg(feature = "driver")]
 pub(crate) fn allocate_upload(layout: &CcBacking) -> Result<OwnedFd, i32> {
+    if crate::cedar_encoder::system_upload_enabled() {
+        let raw = sys::alloc(layout.size);
+        if raw >= 0 {
+            let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+            if sys::dma_buf_size(fd.as_raw_fd()) == i64::from(layout.size)
+                && unsafe { crate::cedar_encoder::input_exporter_supported(fd.as_raw_fd()) }
+            {
+                return Ok(fd);
+            }
+        }
+        static WARNING: OnceLock<()> = OnceLock::new();
+        WARNING.get_or_init(|| {
+            log!(
+                "cedarc: system DMA-BUF upload allocation failed; falling back to the CMA path"
+            );
+        });
+    }
     for (path, _) in crate::cedar_encoder::CMA.iter() {
         let raw = sys::alloc_cma(layout.size, path);
         if raw < 0 {
@@ -149,7 +207,7 @@ pub(crate) fn allocate_upload(layout: &CcBacking) -> Result<OwnedFd, i32> {
         let fd = unsafe { OwnedFd::from_raw_fd(raw) };
         if sys::dma_buf_size(fd.as_raw_fd()) == i64::from(layout.size)
             // SAFETY: this only borrows the live allocated descriptor.
-            && unsafe { crate::cedar_encoder::contiguous_exporter(fd.as_raw_fd()) }
+            && unsafe { crate::cedar_encoder::input_exporter_supported(fd.as_raw_fd()) }
         {
             return Ok(fd);
         }
@@ -196,6 +254,16 @@ pub(crate) unsafe fn upload_map(
     Ok(ptr)
 }
 
+/// Open the CPU sync bracket for a mapping that already exists.
+#[cfg(feature = "driver")]
+pub(crate) fn upload_sync_start(fd: RawFd, access: UploadAccess) -> i32 {
+    if sys::sync_upload_start(fd, access) == 0 {
+        SUCCESS
+    } else {
+        OPERATION_FAILED
+    }
+}
+
 /// Release the CPU sync bracket with the access used for `upload_map`.
 /// Unmapping remains a separate operation.
 #[cfg(feature = "driver")]
@@ -224,6 +292,11 @@ fn duplicate(fd: RawFd) -> Result<OwnedFd, i32> {
         -2 => Err(INVALID_PARAMETER),
         _ => Err(OPERATION_FAILED),
     }
+}
+
+#[cfg(feature = "driver")]
+pub(crate) fn duplicate_upload_fd(fd: RawFd) -> Result<OwnedFd, i32> {
+    duplicate(fd)
 }
 
 /// Allocate a system DMA-heap buffer if this backing has no fd.
@@ -360,31 +433,62 @@ pub unsafe extern "C" fn cc_surface_import(
     if unsafe { (*desc).width } != width
         || unsafe { (*desc).height } != height
         || object.fd < 0
-        || object.size < l.size
         || object.size > i32::MAX as u32
     {
         return INVALID_PARAMETER;
     }
     let layers = unsafe { core::ptr::addr_of!((*desc).layers).cast::<PrimeLayer>() };
-    let layout_valid = match unsafe { (*desc).num_layers } {
+    let (pitch, uv_offset) = match unsafe { (*desc).num_layers } {
         1 => unsafe {
-            (*layers).drm_format == VA_FOURCC_NV12
-                && (*layers).num_planes == 2
-                && plane_matches(layers, 0, l.pitch, 0)
-                && plane_matches(layers, 1, l.pitch, l.uv_offset)
+            if (*layers).drm_format != VA_FOURCC_NV12 || (*layers).num_planes != 2 {
+                return INVALID_PARAMETER;
+            }
+            let pitch0 =
+                *core::ptr::addr_of!((*layers).pitch).cast::<u32>();
+            let pitch1 =
+                *core::ptr::addr_of!((*layers).pitch).cast::<u32>().add(1);
+            let offset1 =
+                *core::ptr::addr_of!((*layers).offset).cast::<u32>().add(1);
+            let Some(y_size) = pitch0.checked_mul(height) else {
+                return INVALID_PARAMETER;
+            };
+            if !plane_matches(layers, 0, pitch0, 0)
+                || pitch0 != pitch1
+                || pitch0 < width
+                || pitch0 & 1 != 0
+                || offset1 < y_size
+                || offset1 % pitch0 != 0
+            {
+                return INVALID_PARAMETER;
+            }
+            (pitch0, offset1)
         },
         2 => unsafe {
             let uv = layers.add(1);
-            (*layers).drm_format == DRM_FORMAT_R8
+            if !((*layers).drm_format == DRM_FORMAT_R8
                 && (*uv).drm_format == DRM_FORMAT_GR88
                 && (*layers).num_planes == 1
                 && (*uv).num_planes == 1
                 && plane_matches(layers, 0, l.pitch, 0)
-                && plane_matches(uv, 0, l.pitch, l.uv_offset)
+                && plane_matches(uv, 0, l.pitch, l.uv_offset))
+            {
+                return INVALID_PARAMETER;
+            }
+            (l.pitch, l.uv_offset)
         },
-        _ => false,
+        _ => return INVALID_PARAMETER,
     };
-    if !layout_valid {
+    let storage_height = uv_offset / pitch;
+    let Some(uv_size) = (height / 2).checked_mul(pitch) else {
+        return INVALID_PARAMETER;
+    };
+    let Some(required) = uv_offset.checked_add(uv_size) else {
+        return INVALID_PARAMETER;
+    };
+    if storage_height < height
+        || storage_height & 1 != 0
+        || object.size < required
+    {
         return INVALID_PARAMETER;
     }
     let fd = match duplicate(object.fd) {
@@ -399,9 +503,16 @@ pub unsafe extern "C" fn cc_surface_import(
     if actual != object.size as i64 {
         return INVALID_PARAMETER;
     }
-    let mut l = l;
-    l.size = object.size;
-    unsafe { *target = backing(l, fd) };
+    unsafe {
+        *target = CcBacking {
+            fd: fd.into_raw_fd(),
+            size: object.size,
+            pitch,
+            uv_offset,
+            width,
+            height,
+        };
+    }
     SUCCESS
 }
 
@@ -525,6 +636,11 @@ mod tests {
             assert_eq!((b.width, b.height), (642, 482));
             assert_eq!((b.pitch, b.uv_offset), (672, 672 * 512));
             assert_eq!(b.size, (672u32 * 512 * 3 / 2).div_ceil(page) * page);
+            let rgb = rgb_layout(1920, 1080).unwrap();
+            assert_eq!((rgb.width, rgb.height), (1920, 1080));
+            assert_eq!((rgb.pitch, rgb.uv_offset), (7680, 0));
+            assert_eq!(rgb.size, (7680u32 * 1080u32).div_ceil(page) * page);
+            assert_eq!(rgb_layout(0, 1).err(), Some(INVALID_PARAMETER));
         }
     }
 
@@ -578,6 +694,12 @@ mod tests {
         assert_eq!(separate.num_layers, 2);
         assert_eq!(separate.layers[1].offset[0], b.uv_offset);
         let mut empty = CcBacking { fd: -1, ..b };
+        let mut incomplete = composed;
+        incomplete.layers[0].num_planes = 1;
+        assert_eq!(
+            unsafe { cc_surface_import(&mut empty, 704, 576, &incomplete) },
+            INVALID_PARAMETER,
+        );
         assert_eq!(
             unsafe { cc_surface_import(&mut empty, 704, 576, &composed) },
             UNSUPPORTED_MEMORY_TYPE, // /dev/null is not DMA-BUF.

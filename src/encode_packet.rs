@@ -29,6 +29,10 @@ struct ConfigPrefix {
     _bitrate: u32,
     _fps_den: u32,
     level: u32,
+    _qp_min: u32,
+    _qp_max: u32,
+    qp_init: u32,
+    hevc_loop_filter_across_slices: u32,
 }
 
 #[repr(C)]
@@ -45,6 +49,8 @@ struct EncodeFields {
     width: u32,
     height: u32,
     level: u32,
+    qp_init: u32,
+    hevc_loop_filter_across_slices: u32,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -142,6 +148,15 @@ impl<'a> Rbsp<'a> {
             0
         } else {
             (1u32 << zeros) - 1 + self.bits(zeros as u8)
+        }
+    }
+
+    fn se(&mut self) -> i32 {
+        let code = self.ue();
+        if code & 1 != 0 {
+            ((code + 1) / 2) as i32
+        } else {
+            -((code / 2) as i32)
         }
     }
 
@@ -318,29 +333,127 @@ fn hevc_sps(cfg: EncodeFields, r: &mut Rbsp<'_>, vps: u32, sps: &mut u32) -> boo
         return false;
     }
     r.ue();
-    !r.bad
-}
-
-fn hevc_pps(r: &mut Rbsp<'_>, sps: u32, pps: &mut u32) -> bool {
-    *pps = r.ue();
-    if *pps > 63
-        || r.ue() != sps
-        || r.bits(7) != 0
+    // validate_hevc() only accepts the coding tools this encoder actually
+    // emits, so the SPS must carry exactly that subset.
+    if r.ue() != 0
+        || r.ue() != 2
         || r.ue() != 0
-        || r.ue() != 0
-        || r.ue() > 52
-        || r.bits(2) != 0
+        || r.ue() != 3
+        || r.ue() != 1
+        || r.ue() != 1
+        || r.bits(1) != 0
+        || r.bits(1) != 0
+        || r.bits(1) != 1
+        || r.bits(1) != 0
     {
         return false;
     }
-    if r.bits(1) != 0 && r.ue() > 3 {
+    hevc_short_term_ref_pic_sets(r)
+        && r.bits(1) == 1
+        && r.bits(1) == 1
+        && !r.bad
+}
+
+/// Skip the short-term reference picture sets and require no long-term sets.
+/// The sets have to be parsed because `sps_temporal_mvp_enabled_flag` follows
+/// them, and the encoder emits one predicted set.
+fn hevc_short_term_ref_pic_sets(r: &mut Rbsp<'_>) -> bool {
+    let count = r.ue();
+    if r.bad || count > 64 {
+        return false;
+    }
+    let mut delta_pocs = 0;
+    for i in 0..count as usize {
+        let predicted = i != 0 && r.bits(1) != 0;
+        if predicted {
+            // delta_idx_minus1 is absent in the SPS, so the reference set is i - 1.
+            r.bits(1);
+            r.ue();
+            let mut used = 0;
+            for _ in 0..=delta_pocs {
+                if r.bits(1) != 0 || r.bits(1) != 0 {
+                    used += 1;
+                }
+            }
+            if r.bad || used > 32 {
+                return false;
+            }
+            delta_pocs = used;
+        } else {
+            let negative = r.ue();
+            let positive = r.ue();
+            if r.bad || negative > 32 || positive > 32 - negative {
+                return false;
+            }
+            delta_pocs = negative + positive;
+            for _ in 0..delta_pocs {
+                r.ue();
+                r.bits(1);
+            }
+        }
+    }
+    // long_term_ref_pics_present_flag
+    r.bits(1) == 0 && !r.bad
+}
+
+fn hevc_pps(cfg: EncodeFields, r: &mut Rbsp<'_>, sps: u32, pps: &mut u32) -> bool {
+    let expected_init_qp = |cfg_qp: u32| {
+        if cfg_qp == 0 || cfg_qp == 30 {
+            26
+        } else {
+            cfg_qp
+        }
+    };
+    *pps = r.ue();
+    if *pps > 63 || r.ue() != sps {
+        return false;
+    }
+    // PPS prefix: dependent_slice_segments_enabled_flag, output_flag_present_flag,
+    // num_extra_slice_header_bits(3), sign_data_hiding_enabled_flag and
+    // cabac_init_present_flag.
+    //
+    // Only the flags the client can request through VA-API stay strict:
+    // validate_hevc() pins dependent_slice_segments_enabled_flag and
+    // sign_data_hiding_enabled_flag to 0. cabac_init_present_flag has no VA-API
+    // field and no SDK knob; this encoder emits 1 and the resulting stream is
+    // legal HEVC, so it is accepted instead of rejecting the whole packet.
+    // output_flag_present_flag and num_extra_slice_header_bits are not
+    // client-requestable either, but they stay pinned to 0 because the slice
+    // prefix check in check_nals() does not skip slice_reserved_flag[] or
+    // pic_output_flag.
+    let dependent_slice_segments = r.bits(1);
+    let output_flag_present = r.bits(1);
+    let num_extra_slice_header_bits = r.bits(3);
+    let sign_data_hiding = r.bits(1);
+    r.bits(1); // cabac_init_present_flag
+    if r.bad
+        || dependent_slice_segments != 0
+        || output_flag_present != 0
+        || num_extra_slice_header_bits != 0
+        || sign_data_hiding != 0
+    {
+        return false;
+    }
+    let l0_default = r.ue();
+    let l1_default = r.ue();
+    let init_qp_minus26 = r.se();
+    if l0_default != 0 || l1_default != 0 || r.bits(2) != 0 {
+        return false;
+    }
+    // validate_hevc() requires cu_qp_delta_enabled_flag, and this encoder then
+    // fixes diff_cu_qp_delta_depth at 1.
+    if r.bits(1) == 0 || r.ue() != 1 {
         return false;
     }
     if r.ue() != 0 || r.ue() != 0 {
         return false;
     }
     r.bits(1);
-    r.bits(5) == 0 && !r.bad
+    !r.bad
+        && i64::from(init_qp_minus26) + 26 == i64::from(expected_init_qp(cfg.qp_init))
+        && r.bits(5) == 0
+        && r.bits(1) == cfg.hevc_loop_filter_across_slices
+        && !r.bad
 }
 
 fn start_code(data: &[u8], p: &mut usize) -> bool {
@@ -462,7 +575,7 @@ fn check_nals(
             have_sps = true;
         } else if nal_type == if hevc { 34 } else { 8 } {
             let valid = if hevc {
-                hevc_pps(&mut Rbsp::new(rbsp), sps, &mut pps)
+                hevc_pps(cfg, &mut Rbsp::new(rbsp), sps, &mut pps)
             } else {
                 reference != 0 && h264_pps(cfg, &mut Rbsp::new(rbsp), sps, &mut pps)
             };
@@ -534,6 +647,10 @@ unsafe fn read_config(raw: *const ConfigPrefix) -> Option<EncodeFields> {
         width: unsafe { (&raw const (*raw).width).read() },
         height: unsafe { (&raw const (*raw).height).read() },
         level: unsafe { (&raw const (*raw).level).read() },
+        qp_init: unsafe { (&raw const (*raw).qp_init).read() },
+        hevc_loop_filter_across_slices: unsafe {
+            (&raw const (*raw).hevc_loop_filter_across_slices).read()
+        },
     })
 }
 

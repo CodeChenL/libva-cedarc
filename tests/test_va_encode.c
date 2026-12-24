@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <va/va_dec_jpeg.h>
 #include <va/va_enc_h264.h>
@@ -23,9 +24,13 @@ static const uint8_t h264_pps_baseline[] = {0,0,1,0x68,0xce,0x38,0x80};
 static const uint8_t h264_idr[] = {0,0,1,0x65,0xb9,0x0c};
 static const uint8_t hevc_vps[] = {0,0,1,0x40,1,0x0c,1,0xff,0xff,1,0x40,0,0,3,0,
                                    0x90,0,0,3,0,0,3,0,0x78,0x2c,9};
-static const uint8_t hevc_sps[] = {0,0,1,0x42,1,1,1,0x40,0,0,3,0,0x90,0,0,3,0,0,3,0,
-                                   0x78,0xa0,0x02,0x80,0x80,0x2d,0x16,0x52,0xee,0x42,0x11,0x20,0x40};
-static const uint8_t hevc_pps[] = {0,0,1,0x44,1,0xc0,0x73,0xc0,0x84,0x80};
+/* 1280x720 Main SPS for the subset this encoder emits: amp 0, SAO 1,
+ * transform hierarchy depth 1/1, temporal MVP 1, strong intra smoothing 1. */
+static const uint8_t hevc_sps[] = {0x00, 0x00, 0x01, 0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x78, 0xa0, 0x02, 0x80, 0x80, 0x2d, 0x16, 0x5a, 0xee, 0x44, 0x8a, 0xc8};
+/* PPS with cu_qp_delta_enabled_flag 1 and diff_cu_qp_delta_depth 1. */
+static const uint8_t hevc_pps[] = {0x00, 0x00, 0x01, 0x44, 0x01, 0xc0, 0x72, 0xb0, 0x22, 0x40};
+/* Same PPS syntax with init_qp_minus26 = 4 (pic_init_qp 30). */
+static const uint8_t hevc_pps_qp30[] = {0x00, 0x00, 0x01, 0x44, 0x01, 0xc0, 0x62, 0x0a, 0xc0, 0x89, 0x00};
 static const uint8_t hevc_idr[] = {0,0,1,0x26,1,0xac,0x86};
 static const uint8_t hevc_p[] = {0,0,1,0x02,1,0xd0,0x86};
 
@@ -57,7 +62,7 @@ static VAEncSequenceParameterBufferH264 h264_seq = {
 enum h264_change {
     H264_UNCHANGED, H264_SLICE_ADDRESS, H264_BAD_B, H264_PPS_MISMATCH,
     H264_NONZERO_SPS, H264_BAD_GOP, H264_BAD_GEOMETRY, H264_BAD_TIMING,
-    H264_CROP, H264_L1, H264_REF_POC, H264_BAD_CODED, H264_BAD_RECON,
+    H264_CROP, H264_L1, H264_REF_POC, H264_BAD_CODED, H264_BAD_RECON, H264_BAD_QP,
     H264_MBRC_ENABLE, H264_MBRC_RESERVED, H264_MBRC_DISABLE_WITH_RESET,
 };
 
@@ -99,6 +104,7 @@ static VAStatus put_h264_case(struct cc_va_enc *enc, bool idr, VASurfaceID ref,
     case H264_L1: slice.RefPicList1[31].flags = 0; break;
     case H264_REF_POC: slice.RefPicList0[0].BottomFieldOrderCnt = -1; break;
     case H264_BAD_CODED: pic.coded_buf = VA_INVALID_ID; break;
+    case H264_BAD_QP: pic.pic_init_qp = 27; break;
     case H264_BAD_RECON: pic.CurrPic.picture_id = 10 + frame; break;
     case H264_MBRC_ENABLE:
     case H264_MBRC_RESERVED:
@@ -174,6 +180,7 @@ static void test_h264(void)
         {H264_L1, UNSUPPORTED},
         {H264_BAD_CODED, VA_STATUS_ERROR_INVALID_BUFFER},
         {H264_BAD_RECON, VA_STATUS_ERROR_INVALID_SURFACE},
+        {H264_BAD_QP, UNSUPPORTED},
         {H264_MBRC_ENABLE, UNSUPPORTED},
         {H264_MBRC_RESERVED, UNSUPPORTED},
         {H264_MBRC_DISABLE_WITH_RESET, UNSUPPORTED},
@@ -228,7 +235,7 @@ static int strict_verifier_stub(void *opaque, const uint8_t *data, size_t size, 
     return -ENOTSUP; /* presence/transfer test only; never bless synthetic data */
 }
 
-static void test_h264_experimental(void)
+static void test_h264_standard_profiles(void)
 {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
@@ -247,9 +254,16 @@ static void test_h264_experimental(void)
         struct cc_va_enc *enc;
         struct cc_va_enc_request r;
         const bool cabac = modes[i].cabac;
+        /* Standard clients use the structural packet checks without a hook. */
         OK(cc_va_enc_create(&enc, modes[i].profile, VAEntrypointEncSlice, VA_RC_CBR, 0, 1280, 720));
         OK(put_h264(enc, true, VA_INVALID_ID, 1, 0, false, cabac, false));
-        assert(cc_va_enc_finish(enc, 1280, &r) == UNSUPPORTED); /* verifier required */
+        OK(cc_va_enc_finish(enc, 1280, &r));
+        assert(r.config.profile == modes[i].cedar &&
+               r.config.verify_experimental_h264 == NULL && r.config.verify_opaque == NULL);
+        cc_va_enc_destroy(enc);
+
+        /* Internal diagnostics may still attach an independent verifier. */
+        OK(cc_va_enc_create(&enc, modes[i].profile, VAEntrypointEncSlice, VA_RC_CBR, 0, 1280, 720));
         OK(cc_va_enc_set_h264_verifier(enc, strict_verifier_stub, enc));
         OK(put_h264(enc, true, VA_INVALID_ID, 1, 0, false, !cabac, false));
         assert(cc_va_enc_finish(enc, 1280, &r) == UNSUPPORTED);
@@ -308,20 +322,24 @@ static void test_hevc(void)
         .general_profile_idc = 1, .general_level_idc = 120, .intra_period = 30,
         .intra_idr_period = 30, .ip_period = 1, .bits_per_second = 1000000,
         .pic_width_in_luma_samples = 1280, .pic_height_in_luma_samples = 720,
-        .seq_fields.bits = {.chroma_format_idc = 1, .amp_enabled_flag = 1},
+        .seq_fields.bits = {.chroma_format_idc = 1, .sample_adaptive_offset_enabled_flag = 1,
+                            .strong_intra_smoothing_enabled_flag = 1,
+                            .sps_temporal_mvp_enabled_flag = 1},
         .log2_diff_max_min_luma_coding_block_size = 2,
         .log2_diff_max_min_transform_block_size = 3,
-        .max_transform_hierarchy_depth_inter = 3, .max_transform_hierarchy_depth_intra = 3,
+        .max_transform_hierarchy_depth_inter = 1, .max_transform_hierarchy_depth_intra = 1,
     };
     VAEncPictureParameterBufferHEVC pic = {
         .decoded_curr_pic.picture_id = 20, .coded_buf = 50,
         .collocated_ref_pic_index = 0xff, .pic_init_qp = 26, .nal_unit_type = 19,
+        .diff_cu_qp_delta_depth = 1,
         .pic_fields.bits = {.idr_pic_flag = 1, .coding_type = 1, .reference_pic_flag = 1,
                             .cu_qp_delta_enabled_flag = 1, .pps_loop_filter_across_slices_enabled_flag = 1},
     };
     VAEncSliceParameterBufferHEVC slice = {
         .num_ctu_in_slice = 40 * 23, .slice_type = 2, .max_num_merge_cand = 5,
         .slice_fields.bits.last_slice_of_pic_flag = 1,
+        .slice_fields.bits.slice_sao_luma_flag = 1, .slice_fields.bits.slice_sao_chroma_flag = 1,
     };
     struct {
         VAEncMiscParameterType type;
@@ -333,7 +351,6 @@ static void test_hevc(void)
     const VAStatus hevc_status[] = {
         VA_STATUS_SUCCESS, UNSUPPORTED, VA_STATUS_ERROR_INVALID_PARAMETER,
         VA_STATUS_ERROR_INVALID_PARAMETER, UNSUPPORTED, UNSUPPORTED, UNSUPPORTED,
-        UNSUPPORTED,
     };
     for (size_t i = 0; i < sizeof(hevc_status) / sizeof(*hevc_status); i++) {
         pic.pic_fields.bits.tiles_enabled_flag = i == 1;
@@ -342,9 +359,6 @@ static void test_hevc(void)
         seq.seq_fields.bits.bit_depth_luma_minus8 = i == 4 ? 2 : 0;
         seq.ip_period = i == 5 ? 2 : 1;
         slice.ref_pic_list1[14].picture_id = i == 6 ? 7 : VA_INVALID_SURFACE;
-        /* FFmpeg 7.1.5 requests PPS init QP 30; observed Cedar PPS has 26
-         * even with RC initial QP 30. This is a syntax field, not an RC hint. */
-        pic.pic_init_qp = i == 7 ? 30 : 26;
         OK(cc_va_enc_begin(enc, 10));
         OK(ADD(enc, VAEncMiscParameterBufferType, fr));
         OK(ADD(enc, VAEncSequenceParameterBufferType, seq));
@@ -353,6 +367,7 @@ static void test_hevc(void)
         assert(cc_va_enc_finish(enc, 1280, &r) == hevc_status[i]);
         if (!i) {
             assert(r.config.profile == CC_ENCODE_HEVC_MAIN && r.config.level == 120);
+            assert(r.config.hevc_loop_filter_across_slices == 1);
             uint8_t data[96];
             struct cc_encode_packet p = {.data = data, .key_frame = true};
             APPEND(p, hevc_vps);
@@ -406,6 +421,145 @@ static void test_hevc(void)
     OK(cc_va_enc_validate_packet(enc, &p));
     APPEND(p, hevc_p);
     assert(cc_va_enc_validate_packet(enc, &p) == VA_STATUS_ERROR_ENCODING_ERROR);
+    cc_va_enc_commit(enc, false);
+    cc_va_enc_destroy(enc);
+}
+
+/* FFmpeg 7.1.x requests strong-intra 0, CU-QP depth 2 and picture QP 30.
+ * The playable compatibility path accepts those requests while packet
+ * validation requires the SDK's actual strong-intra 1, CU depth 1, QP 26
+ * and loop-filter 1 values. */
+static void test_hevc_qp(void)
+{
+    struct cc_va_enc *enc;
+    struct cc_va_enc_request r;
+    OK(cc_va_enc_create(&enc, VAProfileHEVCMain, VAEntrypointEncSlice, VA_RC_CBR, 0, 1280, 720));
+    VAEncSequenceParameterBufferHEVC seq = {
+        .general_profile_idc = 1, .general_level_idc = 120, .intra_period = 30,
+        .intra_idr_period = 30, .ip_period = 1, .bits_per_second = 1000000,
+        .pic_width_in_luma_samples = 1280, .pic_height_in_luma_samples = 720,
+        .seq_fields.bits = {.chroma_format_idc = 1, .sample_adaptive_offset_enabled_flag = 1,
+                            .strong_intra_smoothing_enabled_flag = 0,
+                            .sps_temporal_mvp_enabled_flag = 1},
+        .log2_diff_max_min_luma_coding_block_size = 2,
+        .log2_diff_max_min_transform_block_size = 3,
+        .max_transform_hierarchy_depth_inter = 1, .max_transform_hierarchy_depth_intra = 1,
+    };
+    VAEncPictureParameterBufferHEVC pic = {
+        .decoded_curr_pic.picture_id = 20, .coded_buf = 50,
+        .collocated_ref_pic_index = 0, .pic_init_qp = 30, .nal_unit_type = 19,
+        .diff_cu_qp_delta_depth = 2,
+        .pic_fields.bits = {.idr_pic_flag = 1, .coding_type = 1, .reference_pic_flag = 1,
+                            .cu_qp_delta_enabled_flag = 1,
+                            .pps_loop_filter_across_slices_enabled_flag = 1},
+    };
+    VAEncSliceParameterBufferHEVC slice = {
+        .num_ctu_in_slice = 40 * 23, .slice_type = 2, .max_num_merge_cand = 5,
+        .slice_fields.bits.last_slice_of_pic_flag = 1,
+        .slice_fields.bits.slice_temporal_mvp_enabled_flag = 1,
+        .slice_fields.bits.slice_sao_luma_flag = 1,
+        .slice_fields.bits.slice_sao_chroma_flag = 1,
+    };
+    struct {
+        VAEncMiscParameterType type;
+        VAEncMiscParameterFrameRate fps;
+    } fr = {VAEncMiscParameterTypeFrameRate, {.framerate = 1u << 16 | 30u}};
+    VAPictureHEVC unused = {.picture_id = VA_INVALID_ID, .flags = VA_PICTURE_HEVC_INVALID};
+    for (size_t i = 0; i < 15; i++)
+        pic.reference_frames[i] = slice.ref_pic_list0[i] = slice.ref_pic_list1[i] = unused;
+
+    OK(cc_va_enc_begin(enc, 10));
+    OK(ADD(enc, VAEncMiscParameterBufferType, fr));
+    OK(ADD(enc, VAEncSequenceParameterBufferType, seq));
+    OK(ADD(enc, VAEncPictureParameterBufferType, pic));
+    OK(ADD(enc, VAEncSliceParameterBufferType, slice));
+    OK(cc_va_enc_finish(enc, 1280, &r));
+    assert(r.config.qp_init == 30);
+    assert(r.config.hevc_loop_filter_across_slices == 1);
+
+    uint8_t data[96];
+    struct cc_encode_packet packet = {.data = data, .key_frame = true};
+    APPEND(packet, hevc_vps);
+    APPEND(packet, hevc_sps);
+    unsigned pps_offset = packet.size;
+    APPEND(packet, hevc_pps); /* init_qp_minus26 = 0 */
+    APPEND(packet, hevc_idr);
+    OK(cc_va_enc_validate_packet(enc, &packet));
+    packet.size = 0;
+    APPEND(packet, hevc_vps);
+    APPEND(packet, hevc_sps);
+    APPEND(packet, hevc_pps_qp30);
+    APPEND(packet, hevc_idr);
+    assert(cc_va_enc_validate_packet(enc, &packet) == VA_STATUS_ERROR_ENCODING_ERROR);
+    packet.size = 0;
+    APPEND(packet, hevc_vps);
+    APPEND(packet, hevc_sps);
+    APPEND(packet, hevc_pps);
+    APPEND(packet, hevc_idr);
+    data[pps_offset + 5 + 3] ^= 0x20;
+    assert(cc_va_enc_validate_packet(enc, &packet) == VA_STATUS_ERROR_ENCODING_ERROR);
+    cc_va_enc_commit(enc, false);
+    pic.pic_init_qp = 31;
+    OK(cc_va_enc_begin(enc, 10));
+    OK(ADD(enc, VAEncMiscParameterBufferType, fr));
+    OK(ADD(enc, VAEncSequenceParameterBufferType, seq));
+    OK(ADD(enc, VAEncPictureParameterBufferType, pic));
+    OK(ADD(enc, VAEncSliceParameterBufferType, slice));
+    assert(cc_va_enc_finish(enc, 1280, &r) == UNSUPPORTED);
+    cc_va_enc_destroy(enc);
+}
+
+/* Stock FFmpeg uses a 1088-line HEVC context and a 1080-line hwupload
+ * surface. The internal geometry entry must project only the completed input
+ * to the visible size; the SPS/crop packet gate remains authoritative. */
+static void test_hevc_finish_geometry(void)
+{
+    struct cc_va_enc *enc;
+    struct cc_va_enc_request r;
+    OK(cc_va_enc_create(&enc, VAProfileHEVCMain, VAEntrypointEncSlice,
+                        VA_RC_CBR, 0, 1920, 1088));
+    VAEncSequenceParameterBufferHEVC seq = {
+        .general_profile_idc = 1, .general_level_idc = 120, .intra_period = 30,
+        .intra_idr_period = 30, .ip_period = 1, .bits_per_second = 1000000,
+        .pic_width_in_luma_samples = 1920, .pic_height_in_luma_samples = 1088,
+        .seq_fields.bits = {.chroma_format_idc = 1, .sample_adaptive_offset_enabled_flag = 1,
+                            .strong_intra_smoothing_enabled_flag = 1,
+                            .sps_temporal_mvp_enabled_flag = 1},
+        .log2_diff_max_min_luma_coding_block_size = 2,
+        .log2_diff_max_min_transform_block_size = 3,
+        .max_transform_hierarchy_depth_inter = 1, .max_transform_hierarchy_depth_intra = 1,
+    };
+    VAEncPictureParameterBufferHEVC pic = {
+        .decoded_curr_pic.picture_id = 20, .coded_buf = 50,
+        .collocated_ref_pic_index = 0xff, .pic_init_qp = 30, .nal_unit_type = 19,
+        .diff_cu_qp_delta_depth = 1,
+        .pic_fields.bits = {.idr_pic_flag = 1, .coding_type = 1, .reference_pic_flag = 1,
+                            .cu_qp_delta_enabled_flag = 1,
+                            .pps_loop_filter_across_slices_enabled_flag = 1},
+    };
+    VAEncSliceParameterBufferHEVC slice = {
+        .num_ctu_in_slice = 60 * 34, .slice_type = 2, .max_num_merge_cand = 5,
+        .slice_fields.bits.last_slice_of_pic_flag = 1,
+        .slice_fields.bits.slice_sao_luma_flag = 1,
+        .slice_fields.bits.slice_sao_chroma_flag = 1,
+    };
+    struct {
+        VAEncMiscParameterType type;
+        VAEncMiscParameterFrameRate fps;
+    } fr = {VAEncMiscParameterTypeFrameRate, {.framerate = 1u << 16 | 30u}};
+    VAPictureHEVC unused = {.picture_id = VA_INVALID_ID, .flags = VA_PICTURE_HEVC_INVALID};
+    for (size_t i = 0; i < 15; i++)
+        pic.reference_frames[i] = slice.ref_pic_list0[i] = slice.ref_pic_list1[i] = unused;
+
+    OK(cc_va_enc_begin(enc, 10));
+    OK(ADD(enc, VAEncMiscParameterBufferType, fr));
+    OK(ADD(enc, VAEncSequenceParameterBufferType, seq));
+    OK(ADD(enc, VAEncPictureParameterBufferType, pic));
+    OK(ADD(enc, VAEncSliceParameterBufferType, slice));
+    OK(cc_va_enc_finish_geometry(enc, 1920, 1920, 1080, &r));
+    assert(r.config.width == 1920 && r.config.height == 1080);
+    assert(r.input.width == 1920 && r.input.height == 1080);
+    assert(r.config.hevc_loop_filter_across_slices == 1);
     cc_va_enc_commit(enc, false);
     cc_va_enc_destroy(enc);
 }
@@ -464,6 +618,73 @@ static void test_jpeg(void)
     cc_va_enc_destroy(enc);
 }
 
+/* Entropy-data stuffing contract: every 0xff must be followed by 0x00 and the
+ * stuffed byte is consumed. Covers word-boundary positions so a word-at-a-time
+ * scan cannot drift from the byte-wise rule. */
+static void test_jpeg_entropy(void)
+{
+    struct cc_va_enc *enc;
+    struct cc_va_enc_request r;
+    OK(cc_va_enc_create(&enc, VAProfileJPEGBaseline, VAEntrypointEncPicture, VA_RC_CQP, 0, 640, 480));
+    VAEncPictureParameterBufferJPEG pic = {
+        .reconstructed_picture = 20, .coded_buf = 50, .picture_width = 640, .picture_height = 480,
+        .pic_flags.bits.huffman = 1, .sample_bit_depth = 8, .num_scan = 1,
+        .num_components = 3, .component_id = {1, 2, 3}, .quantiser_table_selector = {0, 1, 1},
+        .quality = 50,
+    };
+    VAEncSliceParameterBufferJPEG slice = {.num_components = 3, .components = {{1,0,0},{2,1,1},{3,1,1}}};
+    VAQMatrixBufferJPEG quant = {.load_lum_quantiser_matrix = 1, .load_chroma_quantiser_matrix = 1};
+    VAHuffmanTableBufferJPEGBaseline huff = {.load_huffman_table = {1, 1}};
+    memset(quant.lum_quantiser_matrix, 1, 64);
+    memset(quant.chroma_quantiser_matrix, 1, 64);
+    for (unsigned t = 0; t < 2; t++) {
+        huff.huffman_table[t].num_dc_codes[0] = 1;
+        huff.huffman_table[t].num_ac_codes[0] = 1;
+    }
+    static const uint8_t header[] = {
+        0xff,0xd8, 0xff,0xdb,0,132, 0,[7 ... 70] = 1, 1,[72 ... 135] = 1,
+        0xff,0xc4,0,74, 0,1,[142 ... 157] = 0, 0x10,1,[160 ... 175] = 0,
+        1,1,[178 ... 193] = 0, 0x11,1,[196 ... 211] = 0,
+        0xff,0xc0,0,17,8,1,224,2,128,3,1,0x22,0,2,0x11,1,3,0x11,1,
+        0xff,0xda,0,12,3,1,0,2,0x11,3,0x11,0,63,0,
+    };
+    const struct { const uint8_t *bytes; size_t len; VAStatus expect; } cases[] = {
+        { (const uint8_t[]){0x33}, 1, VA_STATUS_SUCCESS },
+        { (const uint8_t[]){0xff,0x00}, 2, VA_STATUS_SUCCESS },
+        { (const uint8_t[]){0x00,0xff,0x00}, 3, VA_STATUS_SUCCESS },
+        { (const uint8_t[]){1,2,3,4,5,6,7,0xff,0x00}, 9, VA_STATUS_SUCCESS },
+        { (const uint8_t[]){1,2,3,4,5,6,7,8,0xff,0x00}, 10, VA_STATUS_SUCCESS },
+        { (const uint8_t[]){1,2,3,4,5,6,7,0xff,0x00,0xff,0x00}, 11, VA_STATUS_SUCCESS },
+        { (const uint8_t[]){1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,0xff,0x00}, 17, VA_STATUS_SUCCESS },
+        { (const uint8_t[]){0xff,0x00,0xff,0x00,0xff,0x00,0xff,0x00,0xff,0x00}, 10, VA_STATUS_SUCCESS },
+        { (const uint8_t[]){0xff}, 1, VA_STATUS_ERROR_ENCODING_ERROR },
+        { (const uint8_t[]){0x33,0xff}, 2, VA_STATUS_ERROR_ENCODING_ERROR },
+        { (const uint8_t[]){0xff,0x01}, 2, VA_STATUS_ERROR_ENCODING_ERROR },
+        { (const uint8_t[]){0xff,0xff}, 2, VA_STATUS_ERROR_ENCODING_ERROR },
+        { (const uint8_t[]){1,2,3,4,5,6,7,8,0xff}, 9, VA_STATUS_ERROR_ENCODING_ERROR },
+        { (const uint8_t[]){1,2,3,4,5,6,7,0xff,0x00,0xff}, 10, VA_STATUS_ERROR_ENCODING_ERROR },
+    };
+    for (unsigned c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        uint8_t bytes[sizeof(header) + 32];
+        size_t size = sizeof(header) + cases[c].len + 2;
+        assert(size <= sizeof(bytes));
+        memcpy(bytes, header, sizeof(header));
+        memcpy(bytes + sizeof(header), cases[c].bytes, cases[c].len);
+        bytes[sizeof(header) + cases[c].len] = 0xff;
+        bytes[sizeof(header) + cases[c].len + 1] = 0xd9;
+        OK(cc_va_enc_begin(enc, 10));
+        OK(ADD(enc, VAEncPictureParameterBufferType, pic));
+        OK(ADD(enc, VAQMatrixBufferType, quant));
+        OK(ADD(enc, VAHuffmanTableBufferType, huff));
+        OK(ADD(enc, VAEncSliceParameterBufferType, slice));
+        OK(cc_va_enc_finish(enc, 640, &r));
+        struct cc_encode_packet packet = {.data = bytes, .size = size, .key_frame = true};
+        assert(cc_va_enc_validate_packet(enc, &packet) == cases[c].expect);
+        cc_va_enc_commit(enc, false);
+    }
+    cc_va_enc_destroy(enc);
+}
+
 static void test_coded(void)
 {
     struct cc_va_enc_coded coded = {0};
@@ -495,9 +716,12 @@ static void test_coded(void)
 int main(void)
 {
     test_h264();
-    test_h264_experimental();
+    test_h264_standard_profiles();
     test_hevc();
+    test_hevc_qp();
+    test_hevc_finish_geometry();
     test_jpeg();
+    test_jpeg_entropy();
     test_coded();
     puts("VA encode parameter/packet tests passed");
 }

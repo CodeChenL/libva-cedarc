@@ -24,7 +24,19 @@ Baseline/Constrained Baseline (CAVLC, no 8x8; distinct SPS constraints), and
 HEVC Main (Main tier, single temporal layer, 8-bit 4:2:0). Negative cases
 include mismatched constraints/entropy/transform, a B slice in a P NAL,
 Main10, temporal sublayers, missing parameter sets and multiple slices.
+HEVC also checks the 1920×1088 context with 1920×1080 visible-input
+projection, the documented stock FFmpeg substitutions
+(`strong-intra 0->1`, picture QP `30->26`, CU depth `2->1`), rejection of
+an unexpected QP30 PPS, and rejection when the requested
+loop-filter-across-slices bit is not emitted.
 These fixtures test syntax gates, not the entropy-coded payload or hardware.
+
+`test_cedar_encode.c` exercises the lifetime of input mappings with a mock SDK.
+For H.264 High, UHD JPEG and owned 1080p HEVC it checks that a repeated input
+keeps one mapping, repeats the DMA-BUF checks and releases the mapping at
+surface retirement. A pending writer returns `-EAGAIN` without queueing the
+frame. Retrying after completion reuses the mapping. Ephemeral inputs use a
+fresh mapping on every submission.
 
 Run with the path containing `va/va.h` from libva 2.22 and the A733 Cedar
 headers. The linker discards the vendor runtime calls:
@@ -37,9 +49,11 @@ make rust-check-encode HOST_VA_CFLAGS="-isystem $VA_INCLUDE" \
 ## Driver contract
 
 The [encoding rules](../AGENTS.md#编码与零拷贝) govern packet validation,
-publication and experimental H.264 verification. The fixture's
+publication and optional diagnostic H.264 verification. The fixture's
 `cc_va_enc_set_h264_verifier()` hook is a rejecting stub, not a decoder.
-Normal High, HEVC and JPEG paths do not use the hook.
+Baseline, Constrained Baseline, Main, High, HEVC and JPEG standard paths use
+the structural packet checks without requiring this hook. Internal diagnostics
+may still register it on a new encoder.
 
 Enable encoding to use the [NV12 derived-image upload](../README.md#软件帧上传后编码可选).
 The following H.264 request shape matches the

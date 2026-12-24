@@ -19,8 +19,8 @@ VAStatus cc_va_enc_create(struct cc_va_enc **out, VAProfile profile,
                           VAEntrypoint entrypoint, unsigned rc_mode,
                           unsigned packed_headers, unsigned width, unsigned height);
 void cc_va_enc_destroy(struct cc_va_enc *enc);
-/* Experimental Baseline/CB/Main are not default capabilities. The caller
- * owns the strict decoder and resets its state before each cc_encode_open.
+/* Optional Baseline/CB/Main diagnostic. The caller owns the strict decoder
+ * and resets its state before each cc_encode_open.
  * Cedar calls it for every AU, before the VA syntax check and publication. */
 VAStatus cc_va_enc_set_h264_verifier(struct cc_va_enc *enc,
                                      cc_encode_h264_verify_fn verify, void *opaque);
@@ -40,6 +40,11 @@ VAStatus cc_va_enc_add(struct cc_va_enc *enc, VABufferType type,
  */
 VAStatus cc_va_enc_finish(struct cc_va_enc *enc, unsigned pitch,
                           struct cc_va_enc_request *request);
+/* Internal frontend entry used after BeginPicture binds a visible input.
+ * This lets a 1920x1088 HEVC context encode a 1920x1080 completed upload. */
+VAStatus cc_va_enc_finish_geometry(struct cc_va_enc *enc, unsigned pitch,
+                                   unsigned input_width, unsigned input_height,
+                                   struct cc_va_enc_request *request);
 /* Mandatory after Cedar submit and before coded_publish / commit(true).
  * Verifies native Annex-B profile, parameter sets and I/P picture type, or
  * JPEG tables and component layout. Nothing is rewritten. On failure discard

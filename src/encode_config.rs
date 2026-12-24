@@ -34,6 +34,7 @@ struct ConfigView {
     qp_min: u32,
     qp_max: u32,
     qp_init: u32,
+    hevc_loop_filter_across_slices: u32,
     jpeg_quality: u32,
     has_verifier_state: u32,
 }
@@ -51,7 +52,7 @@ struct LayoutView {
     uv_offset: u32,
 }
 
-const _: [(); 56] = [(); std::mem::size_of::<ConfigView>()];
+const _: [(); 60] = [(); std::mem::size_of::<ConfigView>()];
 const _: [(); 36] = [(); std::mem::size_of::<LayoutView>()];
 
 struct Level {
@@ -127,6 +128,11 @@ fn validate_config(cfg: &ConfigView) -> c_int {
     let experimental = experimental_h264(cfg.profile);
     if !experimental && !matches!(cfg.profile, H264_HIGH | HEVC_MAIN | JPEG_BASELINE) {
         return ENOTSUP;
+    }
+    if cfg.hevc_loop_filter_across_slices > 1
+        || (cfg.profile != HEVC_MAIN && cfg.hevc_loop_filter_across_slices != 0)
+    {
+        return EINVAL;
     }
     let den = cfg.fps_den.max(1);
     let fps = cfg.fps / den;
