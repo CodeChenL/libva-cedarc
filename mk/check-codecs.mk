@@ -3,7 +3,14 @@
 HOSTCC ?= cc
 HOST_CFLAGS ?= -O2 -g
 PKG_CONFIG ?= pkg-config
-HOST_VA_CFLAGS ?= $(shell $(PKG_CONFIG) --cflags libva)
+HOST_VA_CFLAGS ?= $(shell $(PKG_CONFIG) --cflags libva 2>/dev/null)
+ifeq ($(strip $(HOST_VA_CFLAGS)),)
+ifeq ($(filter command environment command line,$(origin HOST_VA_CFLAGS)),)
+# No libva.pc (for example the devcontainer without libva-dev): fall back to
+# the system header directory when the VA headers are installed there.
+HOST_VA_CFLAGS := $(if $(wildcard /usr/include/va/va.h),-I/usr/include,)
+endif
+endif
 CEDAR_INCLUDE_DIR ?= /usr/include
 CARGO ?= cargo
 RUSTC ?= rustc
@@ -34,8 +41,15 @@ rc_sinks := $(addprefix $(RUST_CHECK_DIR)/,test_hevc_va_sink.so test_mpeg2_va_si
 rc_env = FFMPEG="$(FFMPEG)" VA_CFLAGS="$(rc_va)" CC="$(HOSTCC)"
 rc_comma := ,
 
-.PHONY: rust-check-codecs rust-test-binaries $(addprefix rust-check-,h264 hevc mpeg-jpeg mpeg4 vpx h263) rc-config-force
-rust-check-codecs: rust-check-h264 rust-check-hevc rust-check-mpeg-jpeg \
+.PHONY: rust-check-codecs rust-test-binaries $(addprefix rust-check-,h264 hevc mpeg-jpeg mpeg4 vpx h263) rc-config-force host-ffmpeg-check
+# The codec lanes shell out to host ffmpeg through the test scripts. Fail
+# with an actionable message instead of a Python traceback when it is missing.
+host-ffmpeg-check:
+	@command -v "$(FFMPEG)" >/dev/null 2>&1 || { \
+		echo "rust-check-codecs needs host ffmpeg (FFMPEG=$(FFMPEG)), which is missing."; \
+		echo "Run make devcontainer_setup to install the build dependencies."; \
+		exit 1; }
+rust-check-codecs: host-ffmpeg-check rust-check-h264 rust-check-hevc rust-check-mpeg-jpeg \
 	rust-check-mpeg4 rust-check-vpx rust-check-h263
 rust-test-binaries: $(rc_lib) $(rc_captures) $(rc_sinks) \
 	$(RUST_CHECK_DIR)/test_hevc $(RUST_CHECK_DIR)/test_h263

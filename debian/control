@@ -14,7 +14,8 @@ Build-Depends: debhelper-compat (= 13),
                libstd-rust-dev,
                libva-dev (>= 2.22.0),
                libdrm-dev,
-               libcedarc-dev-2.0.0-arm64 (>= 1.0.7)
+               libcedarc-dev-2.0.0-arm64 (>= 1.0.7),
+               ffmpeg
 # Keep the compiler and target standard library from the same Rust toolchain.
 Build-Conflicts: rustc-web:native,
                  libstd-rust-web-dev
