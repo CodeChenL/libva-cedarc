@@ -54,6 +54,17 @@ rust-check-codecs: host-ffmpeg-check rust-check-h264 rust-check-hevc rust-check-
 rust-test-binaries: $(rc_lib) $(rc_captures) $(rc_sinks) \
 	$(RUST_CHECK_DIR)/test_hevc $(RUST_CHECK_DIR)/test_h263
 
+# Optional target-ABI fixtures. Build only, never part of the driver or HIL.
+.PHONY: va-abi-fixtures
+va-abi-fixtures:
+	@set -eu; dir="$(BUILD)/va-abi-fixtures"; mkdir -p "$$dir"; \
+	for src in tests/test_va_copy_surface*.c tests/test_va_derive_imported.c \
+	           tests/test_va_vpp_*.c tests/test_g2d_*.c; do \
+		name=$$(basename "$$src" .c); \
+		$(CC) $(CPPFLAGS) $(CFLAGS) $(VA_CFLAGS) -std=gnu11 -Wall -Wextra -Werror \
+			"$$src" $(LDFLAGS) -lva-drm -lva -lm -o "$$dir/$$name"; \
+	done
+
 $(RUST_CHECK_DIR)/.c-config: rc-config-force
 	@mkdir -p "$(@D)"
 	@printf '%s\n' '$(HOSTCC)|$(rc_flags)' > "$@.tmp"
