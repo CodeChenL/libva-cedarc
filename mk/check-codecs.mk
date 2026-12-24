@@ -158,13 +158,15 @@ rust-check-encode: $(RUST_CHECK_DIR)/encode/test_va_encode $(RUST_CHECK_DIR)/enc
 	$(RUST_CHECK_DIR)/encode/test_va_encode
 	$(RUST_CHECK_DIR)/encode/test_cedar_encode
 
+# Keep other fixtures out of the process-wide lock while a test controls
+# thread ordering. The concurrency tests still run their own workers.
 .PHONY: rust-check-submit rust-check
 rust-check-submit: $(rc_va_abi) $(re_abi) $(rc_decoder_abi)
 	host=$$($(RUSTC) -vV | sed -n 's/^host: //p'); test -n "$$host" && \
 		CC_CEDAR_ENCODER_BINDINGS="$(abspath $(re_abi))" CC_LIBVA_BINDINGS="$(abspath $(rc_va_abi))" \
 		CC_CEDAR_DECODER_BINDINGS="$(abspath $(rc_decoder_abi))" RUSTC="$(RUSTC)" $(CARGO) test --lib \
 			--locked --offline --no-default-features --features 'driver surface $(rc_features)' \
-			--target "$$host" --target-dir "$(RUST_CHECK_DIR)/submit/cargo" -- va_driver:: stream_codec::checks::tests
+			--target "$$host" --target-dir "$(RUST_CHECK_DIR)/submit/cargo" -- --test-threads=1
 rust-check: rust-check-submit rust-check-encode rust-check-codecs
 
 # Opt-in host check: requires the Cedar SDK headers but no vendor runtime.

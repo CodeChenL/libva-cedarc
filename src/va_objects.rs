@@ -123,7 +123,7 @@ pub unsafe extern "C" fn cc_rs_buffer_map(
         if immutable_pin {
             return SURFACE_BUSY; // VP8: immutable borrow through EndPicture.
         }
-        // VP9: copy the full capacity before detaching. On allocation failure
+        // Copy the full capacity before detaching. On allocation failure
         // the buffer stays pinned and the submission still borrows it.
         let copy = allocate(view.capacity_bytes, *view.data);
         if copy.is_null() {

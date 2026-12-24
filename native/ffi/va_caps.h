@@ -19,9 +19,9 @@ enum {
     CC_CAP_VP9_P2 = 1u << 11,
     CC_CAP_HEVC_MAIN10 = 1u << 12,
     CC_CAP_MPEG4_ASP = 1u << 13,
-    CC_CAP_MAX_PROFILES = 13,
+    CC_CAP_MAX_PROFILES = 14,
     CC_CAP_MAX_ENTRIES = 2,
-    CC_CAP_MAX_CONFIG_ATTRS = 7,
+    CC_CAP_MAX_CONFIG_ATTRS = 9,
     CC_CAP_MAX_CONFIG_REQUEST = 3,
     CC_CAP_MAX_SURFACE_ATTRS = 8,
 };
@@ -47,6 +47,7 @@ struct cc_rs_caps_counts cc_rs_caps_max_counts(uint32_t flags);
 
 #define CC_CAP_ABI(name, number) _Static_assert((uint32_t)(name) == (number), #name " ABI")
 CC_CAP_ABI(VAProfileMPEG2Simple, 0);
+CC_CAP_ABI(VAProfileNone, -1);
 CC_CAP_ABI(VAProfileMPEG4Simple, 2);
 CC_CAP_ABI(VAProfileMPEG4AdvancedSimple, 3);
 CC_CAP_ABI(H264_BASELINE_PROFILE, 5);
@@ -62,6 +63,7 @@ CC_CAP_ABI(VAProfileVP9Profile2, 21);
 CC_CAP_ABI(VAEntrypointVLD, 1);
 CC_CAP_ABI(VAEntrypointEncSlice, 6);
 CC_CAP_ABI(VAEntrypointEncPicture, 7);
+CC_CAP_ABI(VAEntrypointVideoProc, 10);
 CC_CAP_ABI(VAConfigAttribRTFormat, 0);
 CC_CAP_ABI(VAConfigAttribRateControl, 5);
 CC_CAP_ABI(VAConfigAttribDecSliceMode, 6);

@@ -6,6 +6,8 @@
 #include <va/va_enc_jpeg.h>
 #include "../va_encode.h"
 #include <va/va_backend.h>
+#include <va/va_backend_vpp.h>
+#include <va/va_vpp.h>
 #include "../h264_ext.h"
 #include "../hevc.h"
 #include "../jpeg_decode.h"
