@@ -19,7 +19,7 @@ package_cross_args := CC="$(DEB_HOST_GNU_TYPE)-gcc" \
 	BINDGEN_CLANG_ARGS="--sysroot=/ -isystem /usr/$(DEB_HOST_GNU_TYPE)/include -isystem /usr/include/$(DEB_HOST_MULTIARCH)"
 endif
 
-.PHONY: override_dh_auto_build override_dh_auto_install override_dh_auto_clean check-package-layout
+.PHONY: override_dh_auto_build override_dh_auto_test override_dh_auto_install override_dh_auto_clean check-package-layout
 check-package-layout:
 	@test "$(DEB_HOST_ARCH)" = arm64 || { echo "libva-cedarc requires an arm64 package target" >&2; exit 1; }
 	@test "$(package_hevc_dir)" = "/usr/lib/$(DEB_HOST_MULTIARCH)/libva-cedarc/hevc-matched" \
@@ -33,6 +33,9 @@ override_dh_auto_build: check-package-layout
 		BUILD="$(package_build)" RUST_TARGET=aarch64-unknown-linux-gnu \
 		ANCHOR_CODECS="$(package_anchors)" CEDAR_INCLUDE_DIR="$(CEDAR_INCLUDE_DIR)" \
 		CEDAR_LIBRARY_DIR="$(CEDAR_LIBRARY_DIR)" HEVC_RUNTIME_DIR="$(package_hevc_dir)" $(package_cross_args)
+
+# RSDK runs the host tests explicitly, outside the arm64 build.
+override_dh_auto_test:
 
 override_dh_auto_install: check-package-layout
 	install -d "$(package_dri)" "$(package_root)$(package_hevc_dir)"

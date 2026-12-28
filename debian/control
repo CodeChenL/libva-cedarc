@@ -4,6 +4,7 @@ Priority: optional
 Maintainer: Jiali Chen <chenjiali@radxa.com>
 Build-Depends: debhelper-compat (= 13),
                devscripts,
+               git-buildpackage:native,
                crossbuild-essential-arm64:native,
                cargo:native,
                rustc:native (>= 1.85),

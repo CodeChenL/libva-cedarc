@@ -14,16 +14,17 @@ CEDAR_INCLUDE_DIR ?= /usr/include
 CEDAR_LIBRARY_DIR ?= /usr/lib/aarch64-linux-gnu
 
 # The C-reference driver and C anchors are archival, not build targets.
-.PHONY: all check-offline
+.PHONY: all test check-offline
 all: rust
 
+test: check-offline
 check-offline: rust-check
 
 $(BUILD):
 	mkdir -p "$@"
 
-# On first container startup the compiler is not installed yet.
-ifneq ($(MAKECMDGOALS),devcontainer_setup)
+# Skip compiler-dependent rules only when all requested goals are setup steps.
+ifneq ($(filter-out ci-sdk devcontainer_setup,$(or $(MAKECMDGOALS),$(.DEFAULT_GOAL))),)
 include mk/va-abi.mk
 include mk/cedar-encoder-abi.mk
 include mk/cedar-decoder-abi.mk

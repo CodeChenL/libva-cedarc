@@ -1,7 +1,14 @@
-# Local extension point from the rsdk-generated Makefile (a5af215).
-.PHONY: devcontainer_setup
+# Local extension point from the RSDK infra-package template.
+.PHONY: ci-sdk devcontainer_setup
+ci-sdk:
+	mkdir -p build
+	curl -fsSL --retry 3 -o build/cedarc-sdk.deb \
+		https://github.com/radxa-pkg/allwinner-prebuilt/releases/download/1.4.10-2/libcedarc-dev_2.0.0_arm64.deb
+	echo 'ccd5da2403837f1c5a566239124eaa66c56b6bbcb485308dd7ad7ec6d8d0d3a4  build/cedarc-sdk.deb' | sha256sum -c -
+
 devcontainer_setup:
 	@test -f /.dockerenv || test -f /run/.containerenv || { echo 'Run this target in the development container.' >&2; exit 1; }
 	sudo dpkg --add-architecture arm64
+	@if [ -n "$$CEDARC_SDK_DEB" ]; then sudo dpkg -i "$$CEDARC_SDK_DEB"; fi
 	sudo apt-get update
 	sudo apt-get build-dep -y --no-install-recommends --host-architecture=arm64 .
