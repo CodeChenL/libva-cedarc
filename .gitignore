@@ -1,4 +1,6 @@
 build/
+/devenv.local.nix
+/.pre-commit-config.yaml
 rust/target/
 /target/
 __pycache__/
