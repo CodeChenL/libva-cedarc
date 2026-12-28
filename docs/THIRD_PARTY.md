@@ -15,7 +15,7 @@
 | [libva-v4l2-request](https://xff.cz/git/libva-v4l2_request)，本地基线 `cac6ece0e23ac1f944dd3af266680aff0c3184df`，另有本地改动 | 对照驱动加载和 PRIME 行为；其板端测试记录用于识别 Chromium 预先导出 surface 的要求 | 上游 `src/driver.c`、`src/surface.c` 声明 © 2026 Ondrej Jirman，`GPL-3.0-or-later`。这是参考实现，不应把其实现复制进本驱动后仅在此署名。 |
 | ITU-T H.264 / H.265 | 码流语法和术语依据 | 不分发标准文档、参考编解码器或样例实现。 |
 | ITU-T H.263、T.81 / ISO/IEC 10918-1、H.262 / ISO/IEC 13818-2、[VP8 RFC 6386](https://www.rfc-editor.org/rfc/rfc6386)、VP9 Bitstream Specification | H.263 短头、JPEG、MPEG‑2、VP8、VP9 适配的语法依据；libvpx 用于生成测试流和验证解码参考状态 | [JPEG 编码校验](../src/va_encode.rs)使用 T.81 Annex K 的两张示例量化表，历史源码归档也含这些数值。不附标准文档、参考编解码器或外部测试工具。本说明不授予这些表的再分发许可。 |
-| RSDK `infra-package-update`，本地基线 `a5af21587631136fc0860791a923c81178defaea` | Debian 打包规则和开发容器沿用生成的模板，改动范围见[打包说明](DEBIAN.md) | 未采用生成器给新项目填写的发布许可证；该模板的来源记录不构成本项目或其依赖的发布授权。 |
+| [RadxaOS-SDK/rsdk](https://github.com/RadxaOS-SDK/rsdk)，打包基线 `a5af21587631136fc0860791a923c81178defaea`，模板更新 `ed21ac197bc387d94bfcff540e0176dfb1a24ec5` | 使用 `src/share/rsdk/infra-package/template.jsonnet` 及其 `common` 引用生成已有仓库的六个工作流、Dependabot、开发环境和打包配置。分支、SDK、交叉构建及发布适配见[打包说明](DEBIAN.md)。 | 未采用生成器给新项目填写的发布许可证；该模板的来源记录不构成本项目或其依赖的发布授权。 |
 
 **样片：** 板端 Big Buck Bunny / Jellyfin 文件仅用作用户提供的本地测试输入。原片、截取的码流和解码图像不随仓库发布。可复现的小型合成测试使用 `tests/make-fixture.sh` 在本地生成。
 

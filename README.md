@@ -1,5 +1,7 @@
 # libva-cedarc
 
+[![Build & Release](https://github.com/CodeChenL/libva-cedarc/actions/workflows/release.yaml/badge.svg)](https://github.com/CodeChenL/libva-cedarc/actions/workflows/release.yaml)
+
 A733 / Cubie A7A 的纯 Rust VA-API 后端，使用设备已有的 CedarC 2.0 用户态库。
 解码直接写线性 NV12 DMA-BUF，支持经验证布局的 PRIME2 导入、导出与表面复用。
 项目开发、板测和分发规范统一见 [AGENTS.md](AGENTS.md)。
@@ -32,7 +34,7 @@ ffmpeg -nostdin -xerror -hwaccel vaapi -hwaccel_device /dev/dri/renderD128 \
 驱动从自身同目录查找 FBM anchor，按可用接口自动选择已验的解码子集；不需要逐个 codec 设置环境变量，也不要求厂商 `.so` 与板测版本逐字节相同。
 匹配 SDK 的布局、实验入口和诊断开关见[构建说明](docs/rust.md#构建和选择)。
 交叉构建参数、Rust/原生边界见[构建说明](docs/rust.md)。
-Debian arm64 的本地 `make deb` 入口见[打包说明](docs/DEBIAN.md)。
+在项目开发容器内运行 `make test deb` 可复现 CI 的离线回归和 Debian arm64 打包，见[打包与发布说明](docs/DEBIAN.md)。
 
 固定 VP9 Profile 2 UHD60 IVF 的已验配置在 `-i` 前加 `-nofind_stream_info -threads:v 1`。
 完整工况与 `0.1.0-11` 的吞吐见[输入线程对照](docs/OMX-DECODE-HISTORY.md#vp9-p2-的实际提交与输入解码线程)。

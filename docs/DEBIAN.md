@@ -1,9 +1,30 @@
 # Debian 打包
 
-以本地 `../rsdk` `a5af215` 运行 `infra-package-update --dry-run --devcontainer-image trixie libva-cedarc`
-生成的模板为底稿。此次只在暂存目录渲染；RSDK 原生 dry-run 仍会尝试克隆及本地提交，未在工作区直接运行。
-生成的 `make deb` hooks 放到 [`mk/debian.mk`](../mk/debian.mk)，不覆盖项目的 Rust Makefile。
-`debian/rules` 保留 debhelper 入口和 `.github/local/rules.local` 的项目规则。发布工作流及生成的项目许可证未导入。
+打包基于本地 `../rsdk` 的 `a5af215`，CI 和开发环境按 `ed21ac1` 的
+`src/share/rsdk/infra-package/template.jsonnet` 更新。按已有仓库渲染（`new_repo=false`，
+`target=libva-cedarc`，`devcontainer_image=trixie`），不生成新项目许可证或指定其他仓库的代码所有者。
+保留 Rust Makefile、[`mk/debian.mk`](../mk/debian.mk) 的 arm64 交叉构建和最终包审计，
+以及 `debian/rules` 引用的 `.github/local/rules.local`。更新时不要直接覆盖项目规则和 README。
+
+## 持续集成
+
+| 工作流 | 触发和行为 |
+|---|---|
+| [Build & Release](../.github/workflows/release.yaml) | `master` 和合并队列推送、PR、`merge_group` 或手动触发。纯文档变更转交文档工作流。先 `make test`（`rust-check`），再 `make deb`（含 `deb-audit`）。 |
+| [Create release](../.github/workflows/new_version.yaml) | 手动生成 changelog 并运行 `make test deb`。默认只试构建；可选更新子模块。只有在 `master` 显式选择 `release` 才在最后一步使用 `CODE_WRITE_TOKEN`，该令牌须有权向 `master` 写入版本提交。 |
+| [Deploy documentation](../.github/workflows/docs.yaml) | 检查 `book.toml`，存在时用 `devenv` 构建 mdBook，只有 `master` 可以部署 Pages。当前只有 Markdown，跳过构建和部署。 |
+| [Check linked issues](../.github/workflows/check_linked_issue.yaml) | 新建、编辑、重新打开 PR 或更新提交时检查是否关联 issue，跳过 Dependabot 的 PR，不检出 PR 代码。 |
+| [Dependabot auto-merge](../.github/workflows/dependabot.yaml) | [Dependabot 配置](../.github/dependabot.yaml)每天检查 Actions 更新。仅在 `master` 受保护且仓库已启用自动合并时，才自动审批和合并 Dependabot 自己发起的 PR。需允许 Actions 审批 PR。 |
+| [Dependabot rebase PRs](../.github/workflows/dependabot_rebase.yaml) | 手动触发，用 `PR_WRITE_TOKEN` 请求 Dependabot 变基。 |
+
+两条打包工作流先在 runner 上用 `make ci-sdk` 从 [Radxa allwinner-prebuilt 1.4.10-2](https://github.com/radxa-pkg/allwinner-prebuilt/releases/tag/1.4.10-2)
+获取 CedarC 2.0 开发包并校验下载文件的 SHA-256。`CEDARC_SDK_DEB` 指向容器可见的包路径时，
+`make devcontainer_setup` 会在 `apt-get build-dep` 前安装它；未设置时仍使用原有依赖来源。
+
+普通构建只上传 `.buildinfo` 和 `.changes`。仅 `master` 上的非 `UNRELEASED` 版本、
+没有对应标签且 `debian/copyright` 中 `Files: *` 已声明项目许可证时，才上传项目 `.deb`
+并创建 GitHub Release。配置 `RSDK_APT_REPOSITORY_TOKEN` 后还会请求更新测试仓库。SDK 不上传。
+`make dch` 会在当前仓库提交 changelog，`make release` 会触发远端版本工作流，均不是本地验证命令。
 
 ## 构建
 
@@ -24,11 +45,20 @@ A733 本地供应的 `libcedarc-dev-2.0.0-arm64`；其中 `2.0.0` 是包名的�
 
 [项目开发容器](../.devcontainer/devcontainer.json)沿用 RSDK 的 `make devcontainer_setup` 入口，不强制镜像平台，也不需要 QEMU。
 该目标注册 arm64 架构、更新 apt 索引，再执行 `apt-get build-dep --host-architecture=arm64 .`；
-依赖只在 [`debian/control`](../debian/control) 声明。只挂载源码和接收产物的 `build/packages/`，不挂载 Docker socket 或宿主上级目录。
+依赖只在 [`debian/control`](../debian/control) 声明。开发容器沿用模板的 Nix feature 和独立的
+`.devenv`、`.direnv` 缓存挂载；产物写入 `build/packages/`，不挂载 Docker socket 或宿主上级目录。
 离线回归调用构建机上的 FFmpeg。Trixie 的 `ffmpeg` 带有 `Multi-Arch: foreign`，
 在 amd64 容器中交叉构建 arm64 时由 apt 选择 amd64 可执行文件。
 
-若容器内的 apt 源已提供 CedarC SDK，在宿主的仓库根目录执行 `devcontainer up --workspace-folder .` 即可准备依赖。
+要复现 CI 的首次启动，在宿主的仓库根目录执行：
+
+```sh
+make ci-sdk
+devcontainer up --workspace-folder . --remote-env CEDARC_SDK_DEB=build/cedarc-sdk.deb
+devcontainer exec --workspace-folder . make test deb
+```
+
+若容器内的 apt 源已提供 CedarC SDK，直接执行 `devcontainer up --workspace-folder .` 即可准备依赖。
 若 SDK 只有本地 `.deb`，首次启动先跳过生命周期命令，以便在解析构建依赖**之前**提供它：
 
 ```sh
