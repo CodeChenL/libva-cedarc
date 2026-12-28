@@ -1,0 +1,65 @@
+jobs:
+  release:
+    if: "!inputs.release || github.ref == 'refs/heads/master'"
+    permissions:
+      contents: "read"
+    runs-on: "ubuntu-latest"
+    steps:
+    - name: "Checkout"
+      uses: "actions/checkout@v7"
+      with:
+        fetch-depth: 0
+        lfs: true
+        submodules: "recursive"
+        persist-credentials: false
+    - if: "inputs.update"
+      name: "Update submodules"
+      run: |
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git submodule update --remote
+        if git diff --quiet; then
+            echo "Submodules are the latest. Nothing to update."
+            exit
+        fi
+        git add -u
+        git commit -m "chore: update submodules"
+      shell: "bash"
+    - name: "Fetch the A733 CedarC SDK"
+      run: make ci-sdk
+    - name: "Test"
+      uses: "devcontainers/ci@v0.3"
+      with:
+        push: "never"
+        env: CEDARC_SDK_DEB=build/cedarc-sdk.deb
+        runCmd: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          make dch
+          make test deb
+    - if: "inputs.release"
+      name: "Push"
+      env:
+        GH_TOKEN: ${{ secrets.CODE_WRITE_TOKEN }}
+      run: |
+        : "${GH_TOKEN:?Set CODE_WRITE_TOKEN to push a release commit}"
+        gh auth setup-git --hostname github.com
+        git push origin HEAD:refs/heads/master
+      shell: "bash"
+name: "Create release"
+"on":
+  workflow_dispatch:
+    inputs:
+      release:
+        default: false
+        description: "Release new version"
+        required: true
+        type: "boolean"
+      update:
+        default: false
+        description: "Update submodule"
+        required: true
+        type: "boolean"
+permissions: {}
+run-name: "${{ inputs.update && 'Update submodules & ' || '' }}${{ inputs.release && 'Release new version' || 'Test for new release' }}"

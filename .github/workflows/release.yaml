@@ -1,0 +1,148 @@
+# Adapted from RSDK ed21ac1, infra-package/.github/workflows/release.yaml.jsonnet.
+name: Build & Release
+
+on:
+  workflow_dispatch: {}
+  merge_group: {}
+  push:
+    branches:
+      - master
+      - gh-readonly-queue/master/*
+    paths-ignore:
+      - docs/**
+      - theme/**
+      - po/**
+      - book.toml
+      - .github/workflows/docs.yaml
+  pull_request:
+    paths-ignore:
+      - docs/**
+      - theme/**
+      - po/**
+      - book.toml
+      - .github/workflows/docs.yaml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.distro_check.outputs.version }}
+      publish: ${{ steps.distro_check.outputs.publish }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          lfs: true
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Check pkg.conf
+        shell: bash
+        run: |
+          jq -e 'type == "object"' pkg.conf.template
+          if [[ -f pkg.conf ]]; then
+            jq -e 'type == "object"' pkg.conf
+          fi
+
+      - name: Fetch the A733 CedarC SDK
+        run: make ci-sdk
+
+      - name: Run host tests and cross-build the arm64 package
+        uses: devcontainers/ci@v0.3
+        with:
+          push: never
+          env: CEDARC_SDK_DEB=build/cedarc-sdk.deb
+          runCmd: |
+            set -euo pipefail
+            make test
+            make deb
+
+      - name: Check if the latest version is releasable
+        id: distro_check
+        shell: bash
+        run: |
+          version=$(dpkg-parsechangelog -S Version)
+          version=${version//\~/.}
+          version=${version#*:}
+          distro=$(dpkg-parsechangelog -S Distribution)
+          license=$(awk '/^Files:/ { project = ($2 == "*" && NF == 2) }
+                         project && /^License:/ { print $2; exit }' debian/copyright)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/heads/master && "$distro" != UNRELEASED &&
+                -n "$license" && "$license" != Not-Declared && -z "$(git tag -l "$version")" ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload build metadata
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ github.event.repository.name }}-arm64
+          if-no-files-found: error
+          path: |
+            build/packages/libva-cedarc_*_arm64.buildinfo
+            build/packages/libva-cedarc_*_arm64.changes
+
+      - name: Upload release packages
+        if: steps.distro_check.outputs.publish == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ github.event.repository.name }}
+          if-no-files-found: error
+          path: build/packages/libva-cedarc*_arm64.deb
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/master' && needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      HAS_APT_TOKEN: ${{ secrets.RSDK_APT_REPOSITORY_TOKEN != '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download generated debs
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ github.event.repository.name }}
+          path: .artifacts
+
+      - name: Prepare for release
+        shell: bash
+        run: |
+          echo "$VERSION" > VERSION
+          sed "s/VERSION/$VERSION/g" pkg.conf.template > pkg.conf
+          {
+            cat README.md
+            printf '\n## Changelog for %s\n\n```\n' "$VERSION"
+            dpkg-parsechangelog -S Changes
+            echo '```'
+          } > .artifacts/release.md
+
+      - name: Release
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
+        with:
+          tag_name: ${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
+          body_path: .artifacts/release.md
+          fail_on_unmatched_files: true
+          files: |
+            .artifacts/*.deb
+            pkg.conf
+            VERSION
+
+      - name: Update Test repos
+        if: env.HAS_APT_TOKEN == 'true'
+        uses: RadxaOS-SDK/rsdk/.github/actions/infra-repo-update@8e6e136758b375b3ef81346b30968cc83bf1e5d3
+        with:
+          test-repo: true
+          token: ${{ secrets.RSDK_APT_REPOSITORY_TOKEN }}
