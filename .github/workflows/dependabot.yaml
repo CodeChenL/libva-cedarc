@@ -1,0 +1,64 @@
+jobs:
+  policy:
+    if: >-
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.base_ref == 'master'
+    runs-on: "ubuntu-latest"
+    permissions:
+      contents: read
+    outputs:
+      enabled: ${{ steps.policy.outputs.enabled }}
+    steps:
+    - name: Check repository auto-merge policy
+      id: policy
+      env:
+        GH_TOKEN: ${{ github.token }}
+      shell: bash
+      run: |
+        enabled=$(gh api "repos/$GITHUB_REPOSITORY" --jq .allow_auto_merge)
+        protected=$(gh api "repos/$GITHUB_REPOSITORY/branches/$GITHUB_BASE_REF" --jq .protected)
+        if [[ "$enabled" == true && "$protected" == true ]]; then
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Skipping automatic approval and merge: auto-merge or branch protection is off."
+        fi
+  dependabot:
+    needs: policy
+    if: needs.policy.outputs.enabled == 'true'
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-latest
+    steps:
+    - name: "Dependabot metadata"
+      uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3
+      with:
+        github-token: "${{ secrets.GITHUB_TOKEN }}"
+    - env:
+        GH_TOKEN: "${{secrets.GITHUB_TOKEN}}"
+        PR_URL: "${{github.event.pull_request.html_url}}"
+      name: "Approve a PR"
+      run: |
+        gh pr review --approve "$PR_URL"
+    - continue-on-error: true
+      env:
+        GH_TOKEN: "${{secrets.CODE_WRITE_TOKEN}}"
+        PR_URL: "${{github.event.pull_request.html_url}}"
+      name: "Approve a PR with private token"
+      run: |
+        if [[ -n "$GH_TOKEN" ]]; then
+          gh pr review --approve "$PR_URL"
+        fi
+    - env:
+        GH_TOKEN: "${{secrets.GITHUB_TOKEN}}"
+        PR_URL: "${{github.event.pull_request.html_url}}"
+        PR_HEAD: "${{ github.event.pull_request.head.sha }}"
+      name: "Enable auto-merge for Dependabot PRs"
+      run: |
+        gh pr merge --auto --merge --match-head-commit "$PR_HEAD" "$PR_URL"
+    timeout-minutes: 10
+name: "Dependabot auto-merge"
+"on":
+  pull_request: {}
+permissions: {}

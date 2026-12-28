@@ -1,0 +1,31 @@
+jobs:
+  rebase:
+    permissions:
+      pull-requests: "write"
+    runs-on: "ubuntu-latest"
+    steps:
+    - name: "Rebase PRs"
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+      with:
+        github-token: "${{secrets.PR_WRITE_TOKEN}}"
+        script: |
+          const pulls = await github.paginate(
+              github.rest.pulls.list.endpoint.merge({ ...context.repo, state: "open" })
+          );
+          const prs = pulls.filter(pr =>
+              pr.user.login === 'dependabot[bot]' ||
+              pr.user.login === 'dependabot'
+          );
+          for (const pr of prs) {
+              await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: pr.number,
+                  body: "@dependabot rebase"
+              });
+          }
+    timeout-minutes: 10
+name: "Dependabot rebase PRs"
+"on":
+  workflow_dispatch: {}
+permissions: {}
